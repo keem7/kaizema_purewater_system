@@ -26,7 +26,25 @@
       <button class="login-btn" onclick="attemptLogin()">Sign in</button>
       <div class="login-err" id="loginErr"></div>
       <div style="margin-top:14px; text-align:center;">
+        <a href="#" id="toggleRegisterLink" onclick="toggleRegisterForm(event)" style="font-size:0.78rem; color:var(--muted); text-decoration:none;">Create account</a>
+        &nbsp;&middot;&nbsp;
         <a href="#" id="toggleResetLink" onclick="toggleResetForm(event)" style="font-size:0.78rem; color:var(--muted); text-decoration:none;">Use reset code</a>
+      </div>
+    </div>
+
+    <div id="registerForm" style="display:none; text-align:left;">
+      <div class="field">
+        <label for="registerUsername">Username</label>
+        <input id="registerUsername" type="text" autocomplete="username" placeholder="Choose a username">
+      </div>
+      <div class="field">
+        <label for="registerPassword">Password</label>
+        <input id="registerPassword" type="password" autocomplete="new-password" placeholder="At least 8 characters">
+      </div>
+      <button class="login-btn" onclick="attemptRegister()">Create account</button>
+      <div class="login-err" id="registerErr"></div>
+      <div style="margin-top:14px; text-align:center;">
+        <a href="#" onclick="toggleRegisterForm(event)" style="font-size:0.78rem; color:var(--muted); text-decoration:none;">Back to sign in</a>
       </div>
     </div>
 

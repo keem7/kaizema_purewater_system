@@ -42,10 +42,6 @@ router.post('/auth', async (req, res) => {
     let ok = false;
     if (user.password_algo === 'bcrypt' && user.password_hash) {
       ok = await bcrypt.compare(String(password), user.password_hash);
-    } else if (user.password_algo === 'plain' && user.password != null) {
-      // Pre-migration fallback: compare against the plaintext column.
-      // The startup migration will convert this row on next boot.
-      ok = String(password) === String(user.password);
     }
     if (!ok) return res.status(401).json({ error: 'Invalid credentials' });
 
@@ -56,6 +52,46 @@ router.post('/auth', async (req, res) => {
     });
   } catch (err) {
     res.status(500).json({ error: 'Auth failed' });
+  }
+});
+
+// --- POST /api/auth/register (public employee registration) ---
+router.post('/auth/register', async (req, res) => {
+  const client = getServiceClient();
+  if (!client) return res.status(500).json({ error: 'Database credentials not configured' });
+
+  const { username, password } = req.body || {};
+  if (!username || !password) return res.status(400).json({ error: 'Username and password required' });
+  const trimmed = String(username).trim();
+  if (!trimmed) return res.status(400).json({ error: 'Username and password required' });
+  if (String(password).length < MIN_PASSWORD_LENGTH) {
+    return res.status(400).json({ error: `Password must be at least ${MIN_PASSWORD_LENGTH} characters` });
+  }
+
+  try {
+    const { data: existing, error: existingError } = await client
+      .from('users')
+      .select('id')
+      .ilike('username', trimmed)
+      .maybeSingle();
+    if (existingError) return res.status(500).json({ error: 'Registration unavailable' });
+    if (existing) return res.status(409).json({ error: 'Username is already taken' });
+
+    const passwordHash = await bcrypt.hash(String(password), BCRYPT_COST);
+    const { data: created, error: createError } = await client
+      .from('users')
+      .insert([{ username: trimmed, role: 'employee', password_hash: passwordHash, password_algo: 'bcrypt', password: null }])
+      .select('id, username, role')
+      .maybeSingle();
+    if (createError) return res.status(500).json({ error: 'Registration failed' });
+
+    const token = await signToken({ id: created.id, username: created.username, role: created.role });
+    res.status(201).json({
+      token,
+      user: { id: created.id, username: created.username, role: created.role },
+    });
+  } catch (err) {
+    res.status(500).json({ error: 'Registration failed' });
   }
 });
 
@@ -89,8 +125,6 @@ router.post('/auth/forgot', requireAuth, requireAdmin, async (req, res) => {
       .from('password_resets')
       .insert([{ user_id: user.id, code_hash: codeHash, expires_at: expiresAt }]);
     if (insErr) return res.status(500).json({ error: insErr.message });
-
-    console.log('[password-reset]', { user_id: user.id, username: user.username, code, expires_at: expiresAt });
 
     res.json({
       code,

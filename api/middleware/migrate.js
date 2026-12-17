@@ -30,7 +30,7 @@ async function runMigrations(client) {
         const hash = await bcrypt.hash(String(row.password), BCRYPT_COST);
         const { error: upErr } = await client
           .from('users')
-          .update({ password_hash: hash, password_algo: 'bcrypt' })
+          .update({ password_hash: hash, password_algo: 'bcrypt', password: null })
           .eq('id', row.id);
         if (upErr) {
           console.warn(`[migrate] user ${row.id} update failed:`, upErr.message);

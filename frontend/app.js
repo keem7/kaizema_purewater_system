@@ -1,12 +1,12 @@
 // Kaizema Pure Water — frontend console logic
 const TOKEN_KEY = 'kaizema-token';
 const USER_KEY = 'kaizema-user';
-// Always call the deployed backend. Tauri's WebView reports an internal host
-// (not "localhost"), so checking location.hostname here used to silently
-// point production installs at a non-existent local server. Hard-coding the
-// Vercel URL keeps the installed EXE and the browser build working off the
-// same API.
-const API_BASE = 'https://kaizema-purewater-system.vercel.app';
+// Use the current origin for browser/Vercel deployments and the production
+// API only for the Tauri WebView, which does not share the web origin.
+const DEPLOYED_API_BASE = 'https://kaizema-purewater-system.vercel.app';
+const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:')
+  ? location.origin
+  : DEPLOYED_API_BASE;
 
 let UNIT_PRICE = 10;
 let RECORDS = [];
@@ -101,6 +101,7 @@ function showLogin() {
   document.getElementById('app').style.display = 'none';
   document.getElementById('loginForm').style.display = 'block';
   document.getElementById('resetForm').style.display = 'none';
+  document.getElementById('registerForm').style.display = 'none';
   setMessage('');
   setResetMessage('', null);
 }
@@ -114,11 +115,54 @@ function toggleResetForm(event) {
   if (event) event.preventDefault();
   const login = document.getElementById('loginForm');
   const reset = document.getElementById('resetForm');
+  document.getElementById('registerForm').style.display = 'none';
   const showReset = reset.style.display === 'none';
   login.style.display = showReset ? 'none' : 'block';
   reset.style.display = showReset ? 'block' : 'none';
   setMessage('');
   setResetMessage('', null);
+}
+
+function toggleRegisterForm(event) {
+  if (event) event.preventDefault();
+  const login = document.getElementById('loginForm');
+  const register = document.getElementById('registerForm');
+  document.getElementById('resetForm').style.display = 'none';
+  const showRegister = register.style.display === 'none';
+  login.style.display = showRegister ? 'none' : 'block';
+  register.style.display = showRegister ? 'block' : 'none';
+  setMessage('');
+  document.getElementById('registerErr').textContent = '';
+}
+
+async function attemptRegister() {
+  const username = document.getElementById('registerUsername').value.trim();
+  const password = document.getElementById('registerPassword').value;
+  const box = document.getElementById('registerErr');
+  box.textContent = '';
+  if (!username || !password) {
+    box.textContent = 'Enter a username and password';
+    box.style.color = '#FF6B6B';
+    return;
+  }
+  if (password.length < 8) {
+    box.textContent = 'Password must be at least 8 characters';
+    box.style.color = '#FF6B6B';
+    return;
+  }
+  const res = await fetchJson('/api/auth/register', {
+    method: 'POST',
+    body: JSON.stringify({ username, password }),
+  });
+  if (!res.ok) {
+    box.textContent = res.error || 'Could not create account';
+    box.style.color = '#FF6B6B';
+    return;
+  }
+  saveSession(res.data.token, res.data.user);
+  await fetchUnitPrice();
+  showApp();
+  await initDashboard();
 }
 
 document.getElementById('passInput').addEventListener('keydown', e => { if (e.key === 'Enter') attemptLogin(); });

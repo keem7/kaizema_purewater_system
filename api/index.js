@@ -37,6 +37,16 @@ app.use('/api', require('./routes/users'));
 app.use('/api', require('./routes/records'));
 app.use('/api', require('./routes/settings'));
 
+// JSON parse and API errors should stay JSON instead of leaking HTML errors.
+app.use((err, req, res, next) => {
+  if (err instanceof SyntaxError && err.status === 400 && 'body' in err) {
+    return res.status(400).json({ error: 'Invalid JSON request body' });
+  }
+  if (res.headersSent) return next(err);
+  console.error('[api]', err);
+  res.status(500).json({ error: 'Internal server error' });
+});
+
 // --- SPA fallback ---
 app.get('*', (req, res) => {
   res.sendFile(path.join(FRONTEND_DIR, 'index.html'));

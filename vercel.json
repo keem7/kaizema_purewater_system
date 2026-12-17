@@ -1,6 +1,9 @@
 {
   "version": 2,
-  "installCommand": "npm install",
+  "framework": null,
+  "buildCommand": null,
+  "installCommand": "npm install --omit=dev",
+  "outputDirectory": null,
   "rewrites": [
     {
       "source": "/api/(.*)",

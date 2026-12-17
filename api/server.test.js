@@ -107,10 +107,19 @@ function makeFakeDb(seedUsers = [], seedRecords = []) {
           const target = tableRows(table);
           arr.forEach(r => {
             nextId[table] = (nextId[table] || 0) + 1;
+            r.id = nextId[table];
             target.push({ id: nextId[table], ...r });
           });
           return {
-            select(cols) { return Promise.resolve({ data: arr.map(r => project(r, cols || '*')), error: null }); },
+            select(cols) {
+              const result = Promise.resolve({ data: arr.map(r => project(r, cols || '*')), error: null });
+              result.maybeSingle = () => Promise.resolve({
+                data: arr.map(r => project(r, cols || '*'))[0] || null,
+                error: null,
+              });
+              result.single = result.maybeSingle;
+              return result;
+            },
             then(resolve) { return Promise.resolve({ data: arr, error: null }).then(resolve); },
           };
         },
@@ -222,7 +231,7 @@ test('POST /api/auth issues a JWT for a valid bcrypt user', async () => {
   });
 });
 
-test('POST /api/auth accepts a plaintext-password user (pre-migration)', async () => {
+test('POST /api/auth rejects an unmigrated plaintext-password user', async () => {
   const fake = makeFakeDb([{ id: 1, username: 'Musa', role: 'employee', password: 'bangs001', password_algo: 'plain' }]);
   const app = require('./index');
   await withFakeClient(fake, async () => {
@@ -231,7 +240,27 @@ test('POST /api/auth accepts a plaintext-password user (pre-migration)', async (
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ username: 'Musa', password: 'bangs001' }),
       });
-      assert.equal(res.status, 200);
+      assert.equal(res.status, 401);
+    });
+  });
+});
+
+test('POST /api/auth/register creates a hashed employee account', async () => {
+  const fake = makeFakeDb([]);
+  const app = require('./index');
+  await withFakeClient(fake, async () => {
+    await withServer(app, async port => {
+      const res = await fetch(`http://127.0.0.1:${port}/api/auth/register`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: 'NewUser', password: 'newpass123' }),
+      });
+      assert.equal(res.status, 201);
+      const body = await res.json();
+      assert.equal(body.user.role, 'employee');
+      assert.equal(body.user.username, 'NewUser');
+      assert.equal(fake._tables.users[0].password_algo, 'bcrypt');
+      assert.notEqual(fake._tables.users[0].password_hash, 'newpass123');
+      assert.ok(body.token);
     });
   });
 });
@@ -631,6 +660,7 @@ test('hash migration is idempotent', async () => {
   for (const u of fake._tables.users) {
     assert.equal(u.password_algo, 'bcrypt');
     assert.ok(u.password_hash && u.password_hash.startsWith('$2'));
+    assert.equal(u.password, null);
   }
   const r2 = await runMigrations(fake);
   assert.equal(r2.migrated, 0);
