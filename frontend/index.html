@@ -152,6 +152,69 @@
             <span class="rlabel">Revenue at NLE <span id="unitPriceLabel" data-bind="unitPrice">10</span> / bundle sold</span>
             <span class="rvalue mono" id="revenuePreview">NLE 0</span>
           </div>
+
+          <details class="operations-section" open>
+            <summary>Distribution Trips</summary>
+            <div class="operations-section-body">
+              <div class="form-grid">
+                <div><label for="trip_vehicle">Vehicle</label><input id="trip_vehicle" type="text" placeholder="Registration or identifier"></div>
+                <div><label for="trip_driver">Driver</label><input id="trip_driver" type="text" placeholder="Driver name"></div>
+                <div><label for="trip_destination">Destination</label><input id="trip_destination" type="text" placeholder="Distribution destination"></div>
+                <div><label for="trip_departure">Departure Time</label><input id="trip_departure" type="datetime-local"></div>
+                <div><label for="trip_return">Return Time</label><input id="trip_return" type="datetime-local"></div>
+                <div><label for="trip_sold">Bundles Sold</label><input id="trip_sold" type="number" min="0" value="0" oninput="updateTripCalculations()"></div>
+                <div><label for="trip_returned">Bundles Returned</label><input id="trip_returned" type="number" min="0" value="0" oninput="updateTripCalculations()"></div>
+                <div><label for="trip_price">Selling Price / Bundle</label><input id="trip_price" type="number" min="0" step="0.01" value="10" oninput="updateTripCalculations()"></div>
+                <div><label for="trip_collected">Amount Collected</label><input id="trip_collected" type="number" min="0" step="0.01" value="0" oninput="updateTripCalculations()"></div>
+                <div class="full"><label for="trip_notes">Notes</label><input id="trip_notes" type="text" placeholder="Optional trip notes"></div>
+              </div>
+              <div class="operation-preview" id="tripCalculation">Loaded: 0 · Revenue: NLE 0 · Outstanding: NLE 0</div>
+              <button type="button" class="tool-btn wide" onclick="addDistributionTrip()">Add Distribution Trip</button>
+              <div class="operation-summary" id="tripSummary"></div>
+              <div class="operation-list" id="tripList"></div>
+            </div>
+          </details>
+
+          <details class="operations-section">
+            <summary>Daily Expenses</summary>
+            <div class="operations-section-body">
+              <div class="form-grid">
+                <div><label for="expense_category">Category</label>
+                  <select id="expense_category">
+                    <option>Fuel</option><option>Water supply</option><option>Vehicle damage and repairs</option>
+                    <option>Vehicle maintenance</option><option>Transportation</option><option>Electricity</option><option>Other expenses</option>
+                  </select>
+                </div>
+                <div><label for="expense_amount">Amount (NLE)</label><input id="expense_amount" type="number" min="0" step="0.01" value="0"></div>
+                <div><label for="expense_description">Description</label><input id="expense_description" type="text" placeholder="What was purchased or paid?"></div>
+                <div><label for="expense_person">Person Responsible</label><input id="expense_person" type="text" placeholder="Name"></div>
+                <div class="full"><label for="expense_notes">Notes</label><input id="expense_notes" type="text" placeholder="Optional notes"></div>
+              </div>
+              <button type="button" class="tool-btn wide" onclick="addDailyExpense()">Add Expense</button>
+              <div class="operation-summary" id="expenseSummary"></div>
+              <div class="operation-list" id="expenseList"></div>
+            </div>
+          </details>
+
+          <details class="operations-section">
+            <summary>Worker Attendance</summary>
+            <div class="operations-section-body">
+              <div class="form-grid">
+                <div><label for="attendance_employee">Employee Name</label><input id="attendance_employee" type="text" placeholder="Employee name"></div>
+                <div><label for="attendance_position">Position</label>
+                  <select id="attendance_position"><option>Operator</option><option>Manager</option><option>Driver</option><option>Apprentice</option></select>
+                </div>
+              </div>
+              <div class="attendance-actions">
+                <button type="button" class="tool-btn" onclick="clockAttendance('in')">Clock In</button>
+                <button type="button" class="row-del" onclick="clockAttendance('out')">Clock Out</button>
+              </div>
+              <div class="operation-summary" id="attendanceSummary"></div>
+              <div class="attendance-list" id="attendanceList"></div>
+            </div>
+          </details>
+
+          <div class="operation-summary" id="dailyOperationsSummary"></div>
           <button class="submit-btn" onclick="saveRecord()">Save today's record</button>
           <div class="form-note" id="formNote">Saving a date that already exists will update that day's record.</div>
         </div>

@@ -23,7 +23,7 @@ router.get('/records', requireAuth, async (req, res) => {
 router.post('/records', requireAuth, async (req, res) => {
   const client = getServiceClient();
   if (!client) return res.status(500).json({ error: 'Supabase credentials not configured' });
-  const { date, produced, sold, issues } = req.body || {};
+  const { date, produced, sold, issues, notes } = req.body || {};
   if (!date) return res.status(400).json({ error: 'date required' });
 
   const unitPrice = getUnitPrice();
@@ -31,7 +31,7 @@ router.post('/records', requireAuth, async (req, res) => {
 
   const { data, error } = await client
     .from('records')
-    .upsert({ date, produced, sold, issues, revenue }, { onConflict: 'date' })
+    .upsert({ date, produced, sold, issues, notes: notes ? String(notes).trim() : null, revenue }, { onConflict: 'date' })
     .select();
   if (error) return res.status(500).json({ error: error.message });
   res.json({ ok: true, data });

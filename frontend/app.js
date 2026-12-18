@@ -268,6 +268,17 @@ function setDateShortcut(type) {
   const d = new Date();
   if (type === 'yesterday') d.setDate(d.getDate() - 1);
   input.value = d.toISOString().slice(0, 10);
+  input.dispatchEvent(new Event('change'));
+}
+
+function loadSelectedRecordIntoForm() {
+  const date = selectedOperationsDate();
+  const record = RECORDS.find(item => item.date === date);
+  document.getElementById('f_produced').value = record ? record.produced : '';
+  document.getElementById('f_sold').value = record ? record.sold : '';
+  document.getElementById('f_issues').value = record ? record.issues : '';
+  document.getElementById('f_notes').value = record ? (record.notes || '') : '';
+  updateRevenuePreview();
 }
 
 function filterRange(preset) {
@@ -666,6 +677,218 @@ async function loadRecords() {
   }
 }
 
+// ---------------- daily operations ----------------
+
+let DAILY_OPERATIONS = null;
+
+function selectedOperationsDate() {
+  return document.getElementById('f_date')?.value || todayISO();
+}
+
+function updateTripCalculations() {
+  const sold = Number(document.getElementById('trip_sold')?.value) || 0;
+  const returned = Number(document.getElementById('trip_returned')?.value) || 0;
+  const price = Number(document.getElementById('trip_price')?.value) || 0;
+  const collected = Number(document.getElementById('trip_collected')?.value) || 0;
+  const loaded = sold + returned;
+  const revenue = sold * price;
+  const outstanding = revenue - collected;
+  const host = document.getElementById('tripCalculation');
+  if (host) host.textContent = `Loaded: ${fmt(loaded)} · Revenue: ${fmtMoney(revenue)} · Outstanding: ${fmtMoney(outstanding)}`;
+}
+
+async function loadDailyOperations() {
+  const date = selectedOperationsDate();
+  const response = await fetchJson(`/api/operations/${date}`);
+  if (!response.ok) {
+    DAILY_OPERATIONS = null;
+    return;
+  }
+  DAILY_OPERATIONS = response.data;
+  renderDailyOperations();
+}
+
+function operationSummaryHtml(items) {
+  return items.map(([label, value]) => `
+    <div class="operation-summary-item"><span>${escapeHtml(label)}</span><strong>${escapeHtml(value)}</strong></div>
+  `).join('');
+}
+
+function renderDailyOperations() {
+  if (!DAILY_OPERATIONS) return;
+  const s = DAILY_OPERATIONS.summary || {};
+  document.getElementById('tripSummary').innerHTML = operationSummaryHtml([
+    ['Trips', fmt(s.trips || 0)],
+    ['Loaded', fmt(s.bundles_loaded || 0)],
+    ['Sold', fmt(s.bundles_sold || 0)],
+    ['Returned', fmt(s.bundles_returned || 0)],
+    ['Revenue', fmtMoney(s.distribution_revenue || 0)],
+    ['Outstanding', fmtMoney(s.outstanding || 0)],
+  ]);
+  document.getElementById('expenseSummary').innerHTML = operationSummaryHtml([
+    ['Total', fmtMoney(s.expenses || 0)],
+    ['Fuel', fmtMoney(s.fuel_expenses || 0)],
+    ['Water', fmtMoney(s.water_expenses || 0)],
+    ['Repairs', fmtMoney(s.repair_expenses || 0)],
+    ['Other', fmtMoney(s.other_expenses || 0)],
+  ]);
+  document.getElementById('attendanceSummary').innerHTML = operationSummaryHtml([
+    ['Working', fmt(s.employees_working || 0)],
+    ['Clocked out', fmt(s.employees_clocked_out || 0)],
+  ]);
+  document.getElementById('dailyOperationsSummary').innerHTML = operationSummaryHtml([
+    ['Distribution trips', fmt(s.trips || 0)],
+    ['Bundles returned', fmt(s.bundles_returned || 0)],
+    ['Distribution revenue', fmtMoney(s.distribution_revenue || 0)],
+    ['Operational expenses', fmtMoney(s.expenses || 0)],
+    ['Employees working', fmt(s.employees_working || 0)],
+    ['Clocked out', fmt(s.employees_clocked_out || 0)],
+  ]);
+
+  document.getElementById('tripList').innerHTML = (DAILY_OPERATIONS.trips || []).map(trip => {
+    const discrepancy = Number(trip.bundles_loaded) !== Number(trip.bundles_sold) + Number(trip.bundles_returned);
+    const deleteButton = CURRENT_ROLE === 'admin'
+      ? `<button class="row-del danger" onclick="deleteDistributionTrip(${trip.id})">Delete</button>`
+      : '';
+    return `<div class="operation-item">
+      <div class="operation-item-top"><strong>Trip ${escapeHtml(trip.trip_number)} — ${escapeHtml(trip.vehicle_registration)}</strong>${deleteButton}</div>
+      <small>${escapeHtml(trip.driver_name)} → ${escapeHtml(trip.destination)} · Loaded ${fmt(trip.bundles_loaded)} · Sold ${fmt(trip.bundles_sold)} · Returned ${fmt(trip.bundles_returned)}</small>
+      <small>Revenue ${fmtMoney(trip.revenue)} · Collected ${fmtMoney(trip.amount_collected)} · Outstanding ${fmtMoney(trip.outstanding_balance)}${discrepancy ? ' · ⚠ Bundle discrepancy' : ''}</small>
+    </div>`;
+  }).join('') || '<div class="empty-state">No distribution trips for this date.</div>';
+
+  document.getElementById('expenseList').innerHTML = (DAILY_OPERATIONS.expenses || []).map(expense => {
+    const deleteButton = CURRENT_ROLE === 'admin'
+      ? `<button class="row-del danger" onclick="deleteDailyExpense(${expense.id})">Delete</button>`
+      : '';
+    return `<div class="operation-item">
+      <div class="operation-item-top"><strong>${escapeHtml(expense.category)} — ${fmtMoney(expense.amount)}</strong>${deleteButton}</div>
+      <small>${escapeHtml(expense.description || 'No description')} · Responsible: ${escapeHtml(expense.responsible_person || '—')}${expense.notes ? ` · ${escapeHtml(expense.notes)}` : ''}</small>
+    </div>`;
+  }).join('') || '<div class="empty-state">No expenses for this date.</div>';
+
+  renderAttendanceTimeline();
+}
+
+function renderAttendanceTimeline() {
+  const sessions = DAILY_OPERATIONS.sessions || [];
+  const events = DAILY_OPERATIONS.events || [];
+  const employeeMap = new Map();
+  sessions.forEach(session => {
+    const key = `${session.employee_name}|${session.position}`.toLowerCase();
+    if (!employeeMap.has(key)) employeeMap.set(key, { name: session.employee_name, position: session.position, sessions: [] });
+    employeeMap.get(key).sessions.push(session);
+  });
+  if (!employeeMap.size) {
+    document.getElementById('attendanceList').innerHTML = '<div class="empty-state">No attendance records for this date.</div>';
+    return;
+  }
+  document.getElementById('attendanceList').innerHTML = [...employeeMap.values()].map(employee => {
+    const employeeEvents = events.filter(event => event.employee_name.toLowerCase() === employee.name.toLowerCase());
+    const open = employee.sessions.some(session => !session.clock_out_at);
+    let totalMinutes = employee.sessions.reduce((sum, session) => {
+      if (session.working_minutes != null) return sum + Number(session.working_minutes);
+      if (!session.clock_out_at) {
+        const elapsed = Math.max(0, Date.now() - new Date(session.clock_in_at).getTime());
+        return sum + Math.floor(elapsed / 60000);
+      }
+      return sum;
+    }, 0);
+    const hours = Math.floor(totalMinutes / 60);
+    const minutes = totalMinutes % 60;
+    const timeline = employeeEvents.map(event => {
+      const type = event.event_type === 'clock_in' ? 'Clocked In' : 'Clocked Out';
+      const time = new Date(event.event_at).toLocaleString();
+      return `<div class="attendance-event"><strong>${type}</strong><br>${escapeHtml(time)}</div>`;
+    }).join('');
+    return `<div class="attendance-employee">
+      <div class="operation-item-top"><strong>${escapeHtml(employee.name)} · ${escapeHtml(employee.position)}</strong><span class="attendance-status ${open ? 'active' : ''}">${open ? 'Currently Working' : 'Clocked Out'}</span></div>
+      <small>Total Working Time: ${hours} hours ${minutes} minutes</small>
+      <div class="attendance-timeline">${timeline}</div>
+    </div>`;
+  }).join('');
+}
+
+async function addDistributionTrip() {
+  const workDate = selectedOperationsDate();
+  const sold = Number(document.getElementById('trip_sold').value) || 0;
+  const returned = Number(document.getElementById('trip_returned').value) || 0;
+  const loaded = sold + returned;
+  const body = {
+    work_date: workDate,
+    vehicle_registration: document.getElementById('trip_vehicle').value,
+    driver_name: document.getElementById('trip_driver').value,
+    destination: document.getElementById('trip_destination').value,
+    departure_time: document.getElementById('trip_departure').value || null,
+    return_time: document.getElementById('trip_return').value || null,
+    bundles_loaded: loaded,
+    bundles_sold: sold,
+    bundles_returned: returned,
+    selling_price: Number(document.getElementById('trip_price').value) || 0,
+    amount_collected: Number(document.getElementById('trip_collected').value) || 0,
+    notes: document.getElementById('trip_notes').value,
+  };
+  if (!body.vehicle_registration || !body.driver_name || !body.destination) {
+    alert('Vehicle, driver, and destination are required.');
+    return;
+  }
+  const response = await fetchJson('/api/operations/trips', { method: 'POST', body: JSON.stringify(body) });
+  if (!response.ok) { alert(response.error || 'Could not save trip'); return; }
+  await loadDailyOperations();
+  ['trip_vehicle', 'trip_driver', 'trip_destination', 'trip_notes'].forEach(id => document.getElementById(id).value = '');
+  ['trip_departure', 'trip_return'].forEach(id => document.getElementById(id).value = '');
+  document.getElementById('trip_sold').value = '0';
+  document.getElementById('trip_returned').value = '0';
+  document.getElementById('trip_collected').value = '0';
+  updateTripCalculations();
+}
+
+async function deleteDistributionTrip(id) {
+  if (!confirm('Delete this distribution trip?')) return;
+  const response = await fetchJson(`/api/operations/trips/${id}`, { method: 'DELETE' });
+  if (response.ok) await loadDailyOperations();
+  else alert(response.error || 'Could not delete trip');
+}
+
+async function addDailyExpense() {
+  const body = {
+    work_date: selectedOperationsDate(),
+    category: document.getElementById('expense_category').value,
+    amount: Number(document.getElementById('expense_amount').value) || 0,
+    description: document.getElementById('expense_description').value,
+    responsible_person: document.getElementById('expense_person').value,
+    notes: document.getElementById('expense_notes').value,
+  };
+  const response = await fetchJson('/api/operations/expenses', { method: 'POST', body: JSON.stringify(body) });
+  if (!response.ok) { alert(response.error || 'Could not save expense'); return; }
+  await loadDailyOperations();
+  ['expense_amount', 'expense_description', 'expense_person', 'expense_notes'].forEach(id => document.getElementById(id).value = '');
+  document.getElementById('expense_amount').value = '0';
+}
+
+async function deleteDailyExpense(id) {
+  if (!confirm('Delete this expense?')) return;
+  const response = await fetchJson(`/api/operations/expenses/${id}`, { method: 'DELETE' });
+  if (response.ok) await loadDailyOperations();
+  else alert(response.error || 'Could not delete expense');
+}
+
+async function clockAttendance(direction) {
+  const employeeName = document.getElementById('attendance_employee').value.trim();
+  if (!employeeName) { alert('Enter an employee name'); return; }
+  const body = {
+    work_date: selectedOperationsDate(),
+    employee_name: employeeName,
+    position: document.getElementById('attendance_position').value,
+  };
+  const response = await fetchJson(`/api/operations/attendance/clock-${direction}`, {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+  if (!response.ok) { alert(response.error || 'Could not update attendance'); return; }
+  await loadDailyOperations();
+}
+
 // ---------------- users ----------------
 
 function escapeHtml(s) {
@@ -834,6 +1057,15 @@ async function initDashboard() {
   await loadRecords();
   if (CURRENT_ROLE === 'admin') await loadUsers();
   renderAll();
+  await loadDailyOperations();
+  const dateInput = document.getElementById('f_date');
+  if (dateInput && !dateInput.dataset.operationsBound) {
+    dateInput.dataset.operationsBound = 'true';
+    dateInput.addEventListener('change', async () => {
+      await loadDailyOperations();
+      loadSelectedRecordIntoForm();
+    });
+  }
   switchTab('dashboard');
   window.addEventListener('resize', renderChart);
 }

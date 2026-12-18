@@ -20,14 +20,22 @@ function makeFakeDb(seedUsers = [], seedRecords = []) {
     records: seedRecords.map(r => ({ ...r })),
     password_resets: [],
     settings: [{ id: 1, unit_price: 10, updated_at: new Date().toISOString() }],
+    distribution_trips: [],
+    daily_expenses: [],
+    attendance_sessions: [],
+    attendance_events: [],
   };
-  const nextId = { users: tables.users.length, records: tables.records.length, password_resets: 0 };
+  const nextId = { users: tables.users.length, records: tables.records.length, password_resets: 0, distribution_trips: 0, daily_expenses: 0, attendance_sessions: 0, attendance_events: 0 };
 
   function tableRows(table) {
     if (table === 'users') return tables.users;
     if (table === 'records') return tables.records;
     if (table === 'password_resets') return tables.password_resets;
     if (table === 'settings') return tables.settings;
+    if (table === 'distribution_trips') return tables.distribution_trips;
+    if (table === 'daily_expenses') return tables.daily_expenses;
+    if (table === 'attendance_sessions') return tables.attendance_sessions;
+    if (table === 'attendance_events') return tables.attendance_events;
     throw new Error('unknown table ' + table);
   }
 
@@ -107,8 +115,8 @@ function makeFakeDb(seedUsers = [], seedRecords = []) {
           const target = tableRows(table);
           arr.forEach(r => {
             nextId[table] = (nextId[table] || 0) + 1;
-            r.id = nextId[table];
-            target.push({ id: nextId[table], ...r });
+            if (r.id == null) r.id = nextId[table];
+            target.push({ ...r });
           });
           return {
             select(cols) {
@@ -646,6 +654,79 @@ test('POST /api/users creates a user with hashed password', async () => {
       assert.notEqual(created.password_hash, 'password123');
       assert.ok(created.password_hash.startsWith('$2'));
       assert.equal(created.password_algo, 'bcrypt');
+    });
+  });
+});
+
+test('POST /api/operations/trips calculates distribution totals', async () => {
+  const fake = makeFakeDb([{ id: 1, username: 'Admin', role: 'admin', password_hash: 'h', password_algo: 'bcrypt' }]);
+  const token = await signToken({ id: 1, username: 'Admin', role: 'admin' });
+  const app = require('./index');
+  await withFakeClient(fake, async () => {
+    await withServer(app, async port => {
+      const res = await fetch(`http://127.0.0.1:${port}/api/operations/trips`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({
+          work_date: '2026-12-18', vehicle_registration: 'KA-100', driver_name: 'John',
+          destination: 'Freetown', bundles_sold: 20, bundles_returned: 5,
+          selling_price: 10, amount_collected: 150,
+        }),
+      });
+      assert.equal(res.status, 201);
+      const trip = fake._tables.distribution_trips[0];
+      assert.equal(trip.trip_number, 1);
+      assert.equal(trip.bundles_loaded, 25);
+      assert.equal(trip.revenue, 200);
+      assert.equal(trip.outstanding_balance, 50);
+    });
+  });
+});
+
+test('POST /api/operations/expenses stores and aggregates expenses', async () => {
+  const fake = makeFakeDb([{ id: 1, username: 'Admin', role: 'admin', password_hash: 'h', password_algo: 'bcrypt' }]);
+  const token = await signToken({ id: 1, username: 'Admin', role: 'admin' });
+  const app = require('./index');
+  await withFakeClient(fake, async () => {
+    await withServer(app, async port => {
+      const res = await fetch(`http://127.0.0.1:${port}/api/operations/expenses`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ work_date: '2026-12-18', category: 'Fuel', amount: 75, description: 'Truck fuel' }),
+      });
+      assert.equal(res.status, 201);
+      const summary = await fetch(`http://127.0.0.1:${port}/api/operations/2026-12-18`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      assert.equal(summary.status, 200);
+      const data = await summary.json();
+      assert.equal(data.summary.expenses, 75);
+      assert.equal(data.summary.fuel_expenses, 75);
+    });
+  });
+});
+
+test('attendance clock-in and clock-out create a timed session', async () => {
+  const fake = makeFakeDb([{ id: 1, username: 'Admin', role: 'admin', password_hash: 'h', password_algo: 'bcrypt' }]);
+  const token = await signToken({ id: 1, username: 'Admin', role: 'admin' });
+  const app = require('./index');
+  await withFakeClient(fake, async () => {
+    await withServer(app, async port => {
+      const headers = { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` };
+      const clockIn = await fetch(`http://127.0.0.1:${port}/api/operations/attendance/clock-in`, {
+        method: 'POST', headers,
+        body: JSON.stringify({ work_date: '2026-12-18', employee_name: 'Jane', position: 'Operator' }),
+      });
+      assert.equal(clockIn.status, 201);
+      assert.equal(fake._tables.attendance_events[0].event_type, 'clock_in');
+
+      const clockOut = await fetch(`http://127.0.0.1:${port}/api/operations/attendance/clock-out`, {
+        method: 'POST', headers,
+        body: JSON.stringify({ work_date: '2026-12-18', employee_name: 'Jane' }),
+      });
+      assert.equal(clockOut.status, 200);
+      assert.equal(fake._tables.attendance_events[1].event_type, 'clock_out');
+      assert.notEqual(fake._tables.attendance_sessions[0].clock_out_at, null);
     });
   });
 });
