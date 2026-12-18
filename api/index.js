@@ -37,6 +37,7 @@ app.use('/api', require('./routes/users'));
 app.use('/api', require('./routes/records'));
 app.use('/api', require('./routes/settings'));
 app.use('/api', require('./routes/operations'));
+app.use('/api', require('./routes/analytics'));
 
 // JSON parse and API errors should stay JSON instead of leaking HTML errors.
 app.use((err, req, res, next) => {

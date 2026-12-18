@@ -41,6 +41,14 @@ function makeFakeDb(seedUsers = [], seedRecords = []) {
 
   function match(row, filters) {
     for (const [k, v] of Object.entries(filters)) {
+      if (k.endsWith('__gte')) {
+        if (!(String(row[k.slice(0, -5)]) >= String(v))) return false;
+        continue;
+      }
+      if (k.endsWith('__lte')) {
+        if (!(String(row[k.slice(0, -5)]) <= String(v))) return false;
+        continue;
+      }
       if (v == null) continue;
       if (typeof v === 'object' && v !== null) {
         if ('eq' in v) { if (row[k] !== v.eq) return false; continue; }
@@ -57,6 +65,14 @@ function makeFakeDb(seedUsers = [], seedRecords = []) {
         }
         if ('gt' in v) {
           if (!(String(row[k]) > String(v.gt))) return false;
+          continue;
+        }
+        if ('gte' in v) {
+          if (!(String(row[k]) >= String(v.gte))) return false;
+          continue;
+        }
+        if ('lte' in v) {
+          if (!(String(row[k]) <= String(v.lte))) return false;
           continue;
         }
         if ('not' in v) { if (row[k] === v.not) return false; continue; }
@@ -91,6 +107,8 @@ function makeFakeDb(seedUsers = [], seedRecords = []) {
     const q = {
       select(cols) { state.cols = cols || '*'; return q; },
       eq(col, val) { state.filters[col] = { eq: val }; return q; },
+      gte(col, val) { state.filters[`${col}__gte`] = val; return q; },
+      lte(col, val) { state.filters[`${col}__lte`] = val; return q; },
       neq(col, val) { state.filters[col] = { neq: val }; return q; },
       ilike(col, val) { state.filters[col] = { ilike: val }; return q; },
       in(col, vals) { state.filters[col] = { in: vals }; return q; },
@@ -214,6 +232,53 @@ test('GET /api/records without token returns 401', async () => {
     await withServer(app, async port => {
       const res = await fetch(`http://127.0.0.1:${port}/api/records`);
       assert.equal(res.status, 401);
+    });
+  });
+});
+
+test('GET /api/admin/analytics is admin-only and aggregates employee sales', async () => {
+  const hash = await bcrypt.hash('password123', 4);
+  const fake = makeFakeDb([
+    { id: 1, username: 'Admin', role: 'admin', password_hash: hash, password_algo: 'bcrypt' },
+    { id: 2, username: 'Musa', role: 'employee', password_hash: hash, password_algo: 'bcrypt' },
+  ], [
+    { date: '2026-12-18', produced: 100, sold: 80, issues: 2, revenue: 800, recorded_by: 2 },
+    { date: '2026-12-17', produced: 50, sold: 40, issues: 1, revenue: 400, recorded_by: null },
+  ]);
+  fake._tables.distribution_trips.push({
+    work_date: '2026-12-18', driver_name: 'Musa', bundles_sold: 5, bundles_returned: 1,
+    revenue: 50, amount_collected: 40, outstanding_balance: 10,
+  });
+  fake._tables.daily_expenses.push({ work_date: '2026-12-18', category: 'Fuel', amount: 25, responsible_person: 'Musa' });
+  fake._tables.attendance_sessions.push({
+    employee_name: 'Musa', position: 'Driver', work_date: '2026-12-18',
+    clock_in_at: '2026-12-18T08:00:00.000Z', clock_out_at: '2026-12-18T16:00:00.000Z',
+    working_minutes: 480,
+  });
+  const adminToken = await signToken({ id: 1, username: 'Admin', role: 'admin' });
+  const employeeToken = await signToken({ id: 2, username: 'Musa', role: 'employee' });
+  const app = require('./index');
+
+  await withFakeClient(fake, async () => {
+    await withServer(app, async port => {
+      const forbidden = await fetch(`http://127.0.0.1:${port}/api/admin/analytics?from=2026-12-01&to=2026-12-31`, {
+        headers: { Authorization: `Bearer ${employeeToken}` },
+      });
+      assert.equal(forbidden.status, 403);
+
+      const response = await fetch(`http://127.0.0.1:${port}/api/admin/analytics?from=2026-12-18&to=2026-12-18`, {
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      assert.equal(response.status, 200);
+      const data = await response.json();
+      assert.equal(data.totals.bundles_sold, 80);
+      assert.equal(data.totals.sales_revenue, 800);
+      assert.equal(data.totals.distribution_revenue, 50);
+      assert.equal(data.totals.expenses, 25);
+      assert.equal(data.employees.find(user => user.username === 'Musa').bundles_sold, 80);
+      assert.equal(data.employees.find(user => user.username === 'Musa').working_minutes, 480);
+      assert.equal(data.drivers[0].name, 'Musa');
+      assert.equal(data.totals.unattributed_entries, 0);
     });
   });
 });
@@ -382,6 +447,7 @@ test('POST /api/records computes revenue from cached unit_price', async () => {
       // revenue = 25 * 10 = 250
       const rec = fake._tables.records[0];
       assert.equal(rec.revenue, 250);
+      assert.equal(rec.recorded_by, 1);
     });
   });
 });

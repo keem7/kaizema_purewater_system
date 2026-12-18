@@ -31,7 +31,15 @@ router.post('/records', requireAuth, async (req, res) => {
 
   const { data, error } = await client
     .from('records')
-    .upsert({ date, produced, sold, issues, notes: notes ? String(notes).trim() : null, revenue }, { onConflict: 'date' })
+    .upsert({
+      date,
+      produced,
+      sold,
+      issues,
+      notes: notes ? String(notes).trim() : null,
+      revenue,
+      recorded_by: req.user.id,
+    }, { onConflict: 'date' })
     .select();
   if (error) return res.status(500).json({ error: error.message });
   res.json({ ok: true, data });

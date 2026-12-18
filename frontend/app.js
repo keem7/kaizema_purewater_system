@@ -17,6 +17,7 @@ let CURRENT_USER = '';
 let CURRENT_USER_ID = null;
 let CURRENT_TAB = 'dashboard';
 let ACTIVE_FILTER = 'all';
+let ADMIN_ANALYTICS = null;
 
 // ---------------- session helpers ----------------
 
@@ -256,6 +257,7 @@ function switchTab(tabName) {
     document.getElementById('viewReports').style.display = 'block';
     document.getElementById('tab-reports').classList.add('active');
     renderReports();
+    if (CURRENT_ROLE === 'admin') loadAdminAnalytics();
   } else {
     document.getElementById('viewDashboard').style.display = 'block';
     document.getElementById('tab-dashboard').classList.add('active');
@@ -598,6 +600,137 @@ function renderReports() {
       <div class="r-sub">Price per bundle sold</div>
     </div>
   `;
+}
+
+function analyticsDateDefaults() {
+  const to = new Date();
+  const from = new Date(to);
+  from.setDate(from.getDate() - 29);
+  return {
+    from: from.toISOString().slice(0, 10),
+    to: to.toISOString().slice(0, 10),
+  };
+}
+
+async function loadAdminAnalytics() {
+  if (CURRENT_ROLE !== 'admin') return;
+  const fromInput = document.getElementById('analyticsFrom');
+  const toInput = document.getElementById('analyticsTo');
+  if (!fromInput.value || !toInput.value) {
+    const defaults = analyticsDateDefaults();
+    fromInput.value = defaults.from;
+    toInput.value = defaults.to;
+  }
+  const errorHost = document.getElementById('analyticsError');
+  errorHost.textContent = '';
+  if (fromInput.value > toInput.value) {
+    errorHost.textContent = 'The start date must be on or before the end date.';
+    return;
+  }
+  const query = new URLSearchParams({ from: fromInput.value, to: toInput.value });
+  const response = await fetchJson(`/api/admin/analytics?${query}`);
+  if (!response.ok) {
+    errorHost.textContent = response.error || 'Could not load employee analytics.';
+    return;
+  }
+  ADMIN_ANALYTICS = response.data;
+  renderAdminAnalytics();
+}
+
+function renderAnalyticsTableRows(rows, columns, emptyMessage) {
+  if (!rows.length) return `<tr><td colspan="${columns}" class="analytics-empty">${escapeHtml(emptyMessage)}</td></tr>`;
+  return rows.join('');
+}
+
+function renderAnalyticsBars(hostId, rows, labelKey, valueKey, formatter, color) {
+  const host = document.getElementById(hostId);
+  if (!rows.length) {
+    host.innerHTML = '<div class="analytics-empty">No data in this date range.</div>';
+    return;
+  }
+  const max = Math.max(...rows.map(row => Number(row[valueKey]) || 0), 1);
+  host.innerHTML = rows.map(row => {
+    const value = Number(row[valueKey]) || 0;
+    const width = value > 0 ? Math.max(2, (value / max) * 100) : 0;
+    const label = escapeHtml(row[labelKey]);
+    return `<div class="analytics-bar-row">
+      <span class="analytics-bar-label" title="${label}">${label}</span>
+      <span class="analytics-bar-track"><span class="analytics-bar-fill" style="display:block;width:${width}%;${color ? `background:${color};` : ''}"></span></span>
+      <span class="analytics-bar-value">${escapeHtml(formatter(value))}</span>
+    </div>`;
+  }).join('');
+}
+
+function renderAdminAnalytics() {
+  const data = ADMIN_ANALYTICS;
+  if (!data) return;
+  const totals = data.totals;
+  document.getElementById('adminAnalyticsKpis').innerHTML = [
+    ['Bundles sold', fmt(totals.bundles_sold), `${fmt(totals.production_entries)} daily production records`],
+    ['Bundles produced', fmt(totals.bundles_produced), `${fmt(totals.bundles_with_issues)} bundles with issues`],
+    ['Recorded sales revenue', fmtMoney(totals.sales_revenue), 'Daily production/sales records only'],
+    ['Distribution trip sales', fmtMoney(totals.distribution_revenue), `${fmt(totals.distribution_trips)} trips · shown separately to avoid double counting`],
+    ['Collections outstanding', fmtMoney(totals.outstanding), `${fmtMoney(totals.collections)} collected from trips`],
+    ['Operating expenses', fmtMoney(totals.expenses), 'From daily expense entries'],
+    ['Employee attendance', fmt(totals.employees_with_attendance), `${fmt(totals.attendance_sessions)} sessions · ${fmt(totals.active_sessions)} currently open`],
+  ].map(([title, value, sub]) => `
+    <div class="report-card"><div class="r-title">${escapeHtml(title)}</div><div class="r-val">${escapeHtml(value)}</div><div class="r-sub">${escapeHtml(sub)}</div></div>
+  `).join('');
+
+  renderDailyAnalyticsChart((data.daily || []).slice(-14));
+  renderAnalyticsBars('analyticsExpenseChart', data.expense_categories || [], 'category', 'total', fmtMoney, '#F2B84B');
+  document.getElementById('analyticsUnattributed').textContent =
+    `${data.unattributed_note} ${fmt(totals.unattributed_entries)} historical records (${fmt(totals.unattributed_bundles_sold)} bundles sold; ${fmtMoney(totals.unattributed_revenue)}) have no employee attribution.`;
+
+  const employeeRows = (data.employees || []).map(employee => `<tr>
+    <td>${escapeHtml(employee.username)}</td>
+    <td>${escapeHtml(employee.role)}</td>
+    <td>${fmt(employee.records_saved)}</td>
+    <td>${fmt(employee.bundles_sold)}</td>
+    <td>${fmtMoney(employee.record_revenue)}</td>
+    <td>${fmt(employee.attendance_days)}</td>
+    <td>${(Number(employee.working_minutes || 0) / 60).toFixed(1)}</td>
+    <td>${fmt(employee.active_sessions)}</td>
+  </tr>`);
+  document.getElementById('analyticsEmployees').innerHTML = renderAnalyticsTableRows(employeeRows, 8, 'No user accounts found.');
+
+  const driverRows = (data.drivers || []).map(driver => `<tr>
+    <td>${escapeHtml(driver.name)}</td><td>${fmt(driver.trips)}</td><td>${fmt(driver.bundles_sold)}</td>
+    <td>${fmtMoney(driver.revenue)}</td><td>${fmtMoney(driver.collections)}</td><td>${fmtMoney(driver.outstanding)}</td>
+  </tr>`);
+  document.getElementById('analyticsDrivers').innerHTML = renderAnalyticsTableRows(driverRows, 6, 'No distribution trips in this date range.');
+
+  const attendanceRows = (data.attendance_people || []).map(employee => `<tr>
+    <td>${escapeHtml(employee.name)}</td><td>${escapeHtml(employee.position || '—')}</td><td>${fmt(employee.attendance_days)}</td>
+    <td>${fmt(employee.sessions)}</td><td>${(Number(employee.working_minutes || 0) / 60).toFixed(1)}</td><td>${fmt(employee.active_sessions)}</td>
+  </tr>`);
+  document.getElementById('analyticsAttendance').innerHTML = renderAnalyticsTableRows(attendanceRows, 6, 'No attendance sessions in this date range.');
+
+  const expenseRows = (data.expense_responsibles || []).map(person => `<tr>
+    <td>${escapeHtml(person.name)}</td><td>${fmt(person.count)}</td><td>${fmtMoney(person.total)}</td>
+  </tr>`);
+  document.getElementById('analyticsExpensePeople').innerHTML = renderAnalyticsTableRows(expenseRows, 3, 'No expenses with a responsible person in this date range.');
+}
+
+function renderDailyAnalyticsChart(rows) {
+  const host = document.getElementById('analyticsDailyChart');
+  if (!rows.length) {
+    host.innerHTML = '<div class="analytics-empty">No data in this date range.</div>';
+    return;
+  }
+  const max = Math.max(...rows.map(row => Math.max(Number(row.produced) || 0, Number(row.sold) || 0)), 1);
+  host.innerHTML = rows.map(row => {
+    const produced = Number(row.produced) || 0;
+    const sold = Number(row.sold) || 0;
+    return `<div class="analytics-daily-row">
+      <span class="analytics-bar-label">${escapeHtml(row.date)}</span>
+      <div class="analytics-dual-bars">
+        <span class="analytics-bar-track"><span class="analytics-bar-fill" style="display:block;width:${(produced / max) * 100}%"></span></span>
+        <span class="analytics-bar-track"><span class="analytics-bar-fill" style="display:block;width:${(sold / max) * 100}%;background:#3ECF8E"></span></span>
+      </div>
+      <span class="analytics-bar-value">${fmt(produced)} / ${fmt(sold)}</span>
+    </div>`;
+  }).join('') + '<div class="analytics-legend"><span>Produced</span><span>Sold</span></div>';
 }
 
 async function updateUnitPrice() {
@@ -1042,6 +1175,15 @@ function renderAll() {
   
   const adminTab = document.getElementById('tab-admin');
   if (adminTab) adminTab.style.display = CURRENT_ROLE === 'admin' ? 'inline-flex' : 'none';
+  const adminAnalytics = document.getElementById('adminAnalytics');
+  if (adminAnalytics) adminAnalytics.style.display = CURRENT_ROLE === 'admin' ? 'block' : 'none';
+  if (CURRENT_ROLE === 'admin') {
+    const dates = analyticsDateDefaults();
+    const from = document.getElementById('analyticsFrom');
+    const to = document.getElementById('analyticsTo');
+    if (from && !from.value) from.value = dates.from;
+    if (to && !to.value) to.value = dates.to;
+  }
 
   const unitPriceInput = document.getElementById('unitPriceInput');
   if (unitPriceInput) unitPriceInput.value = UNIT_PRICE;

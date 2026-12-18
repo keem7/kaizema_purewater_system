@@ -7,7 +7,7 @@
 <meta name="description" content="Kaizema Pure Water production, sales, and daily operations dashboard.">
 <title>Kaizema Pure Water — Production &amp; Sales</title>
 <link rel="manifest" href="/manifest.webmanifest">
-<link rel="stylesheet" href="styles.css?v=2.7">
+<link rel="stylesheet" href="styles.css?v=2.8">
 <link rel="icon" type="image/jpeg" href="logo.jpg">
 <link rel="apple-touch-icon" href="/pwa-192.png">
 </head>
@@ -337,6 +337,63 @@
     <!-- TAB 3: REPORTS & ANALYTICS VIEW -->
     <div id="viewReports" class="tab-view" style="display:none;">
       <div class="section-title"><span>REPORTS &amp; ANALYTICS SUMMARY</span><span class="line"></span></div>
+      <section id="adminAnalytics" class="admin-analytics" style="display:none;">
+        <div class="panel analytics-panel">
+          <div class="analytics-heading">
+            <div>
+              <div class="section-title" style="margin-bottom:5px;"><span>ADMIN PERFORMANCE ANALYTICS</span><span class="line"></span></div>
+              <p class="form-note">Sales, employee activity, attendance, trips, and expenses for the selected period.</p>
+            </div>
+            <div class="analytics-date-filters">
+              <div><label for="analyticsFrom">From</label><input id="analyticsFrom" type="date"></div>
+              <div><label for="analyticsTo">To</label><input id="analyticsTo" type="date"></div>
+              <button class="tool-btn" type="button" onclick="loadAdminAnalytics()">Apply dates</button>
+            </div>
+          </div>
+          <div id="analyticsError" class="analytics-error" role="status"></div>
+          <div id="adminAnalyticsKpis" class="reports-grid"></div>
+          <div class="analytics-columns">
+            <div class="analytics-block">
+              <div class="section-title"><span>DAILY SALES &amp; PRODUCTION</span><span class="line"></span></div>
+              <div id="analyticsDailyChart" class="analytics-bars"></div>
+            </div>
+            <div class="analytics-block">
+              <div class="section-title"><span>EXPENSE BREAKDOWN</span><span class="line"></span></div>
+              <div id="analyticsExpenseChart" class="analytics-bars"></div>
+            </div>
+          </div>
+          <div class="analytics-block">
+            <div class="section-title"><span>EMPLOYEE ACTIVITY &amp; SALES ATTRIBUTION</span><span class="line"></span></div>
+            <div id="analyticsUnattributed" class="analytics-note"></div>
+            <div class="table-wrap analytics-table-wrap">
+              <table>
+                <thead><tr><th>Employee</th><th>Role</th><th>Records</th><th>Bundles sold</th><th>Reported revenue</th><th>Attendance days</th><th>Hours</th><th>Active</th></tr></thead>
+                <tbody id="analyticsEmployees"></tbody>
+              </table>
+            </div>
+          </div>
+          <div class="analytics-columns">
+            <div class="analytics-block">
+              <div class="section-title"><span>DISTRIBUTION DRIVER PERFORMANCE</span><span class="line"></span></div>
+              <div class="table-wrap analytics-table-wrap">
+                <table><thead><tr><th>Driver</th><th>Trips</th><th>Sold</th><th>Revenue</th><th>Collected</th><th>Outstanding</th></tr></thead><tbody id="analyticsDrivers"></tbody></table>
+              </div>
+            </div>
+            <div class="analytics-block">
+              <div class="section-title"><span>ATTENDANCE TRACKING</span><span class="line"></span></div>
+              <div class="table-wrap analytics-table-wrap">
+                <table><thead><tr><th>Employee</th><th>Position</th><th>Days</th><th>Sessions</th><th>Hours</th><th>Currently working</th></tr></thead><tbody id="analyticsAttendance"></tbody></table>
+              </div>
+            </div>
+          </div>
+          <div class="analytics-block">
+            <div class="section-title"><span>EXPENSE RESPONSIBILITY</span><span class="line"></span></div>
+            <div class="table-wrap analytics-table-wrap">
+              <table><thead><tr><th>Responsible person</th><th>Expense entries</th><th>Total amount</th></tr></thead><tbody id="analyticsExpensePeople"></tbody></table>
+            </div>
+          </div>
+        </div>
+      </section>
       <div class="reports-grid" id="reportsGrid"></div>
     </div>
   </main>
@@ -368,6 +425,6 @@
   </div>
 </div>
 
-<script src="app.js?v=2.7"></script>
+<script src="app.js?v=2.8"></script>
 </body>
 </html>

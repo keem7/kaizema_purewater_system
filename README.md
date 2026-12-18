@@ -31,3 +31,7 @@ Open the deployed site in Chrome or Microsoft Edge and choose **Install on this 
 If the browser does not show its install prompt, open the browser menu and select
 **Apps → Install this site as an app**. The Windows desktop installer is built with
 `npm run build:desktop`.
+
+## Admin analytics
+
+The Reports & Analytics tab includes an admin-only date-filtered view of employee-recorded sales, trip/driver performance, attendance, and expenses. Historical production records remain unattributed unless their original employee was stored; new and updated records track the user who last saved them.
