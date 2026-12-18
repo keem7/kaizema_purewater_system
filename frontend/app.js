@@ -1,12 +1,13 @@
 // Kaizema Pure Water — frontend console logic
 const TOKEN_KEY = 'kaizema-token';
 const USER_KEY = 'kaizema-user';
-// Use the current origin for browser/Vercel deployments and the production
-// API only for the Tauri WebView, which does not share the web origin.
 const DEPLOYED_API_BASE = 'https://kaizema-purewater-system.vercel.app';
-const API_BASE = (location.protocol === 'http:' || location.protocol === 'https:')
-  ? location.origin
-  : DEPLOYED_API_BASE;
+const IS_TAURI_APP = location.protocol === 'tauri:' ||
+  location.hostname === 'tauri.localhost' ||
+  Boolean(window.__TAURI_INTERNALS__);
+const API_BASE = IS_TAURI_APP || !['http:', 'https:'].includes(location.protocol)
+  ? DEPLOYED_API_BASE
+  : location.origin;
 
 let UNIT_PRICE = 10;
 let RECORDS = [];
@@ -1051,6 +1052,73 @@ function renderAll() {
   renderHistory();
   if (CURRENT_ROLE === 'admin') renderUsers();
   renderReports();
+}
+
+// ---------------- browser installation ----------------
+
+let deferredInstallPrompt = null;
+const isWebOrigin = !IS_TAURI_APP && (
+  location.protocol === 'https:' ||
+  (location.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(location.hostname))
+);
+const isStandaloneApp = window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+
+function installHint() {
+  return 'In Chrome or Edge, open the browser menu and choose Apps → Install this site as an app.';
+}
+
+function setInstallVisible(visible) {
+  ['loginInstallButton', 'appInstallButton'].forEach(id => {
+    const button = document.getElementById(id);
+    if (button) button.hidden = !visible;
+  });
+  const hint = document.getElementById('loginInstallHint');
+  if (hint && visible && !deferredInstallPrompt) hint.textContent = installHint();
+  const appHint = document.getElementById('appInstallHint');
+  if (!visible && appHint) {
+    appHint.textContent = '';
+    appHint.hidden = true;
+  }
+}
+
+async function installKaizemaApp() {
+  if (!deferredInstallPrompt) {
+    ['loginInstallHint', 'appInstallHint'].forEach(id => {
+      const hint = document.getElementById(id);
+      if (hint) {
+        hint.textContent = installHint();
+        if (id === 'appInstallHint') hint.hidden = false;
+      }
+    });
+    return;
+  }
+  deferredInstallPrompt.prompt();
+  const result = await deferredInstallPrompt.userChoice;
+  deferredInstallPrompt = null;
+  if (result.outcome === 'accepted') setInstallVisible(false);
+  else setInstallVisible(true);
+}
+
+if (isWebOrigin && !isStandaloneApp) {
+  setInstallVisible(true);
+  window.addEventListener('beforeinstallprompt', event => {
+    event.preventDefault();
+    deferredInstallPrompt = event;
+    setInstallVisible(true);
+  });
+  window.addEventListener('appinstalled', () => {
+    deferredInstallPrompt = null;
+    setInstallVisible(false);
+  });
+  if ('serviceWorker' in navigator) {
+    window.addEventListener('load', () => {
+      navigator.serviceWorker.register('/service-worker.js').catch(error => {
+        console.error('Could not register the app service worker:', error);
+      });
+    });
+  }
+} else {
+  setInstallVisible(false);
 }
 
 async function initDashboard() {

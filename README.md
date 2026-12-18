@@ -24,3 +24,10 @@
 - Passwords are stored as bcrypt hashes.
 - Public registration creates employee accounts.
 - Admin accounts can manage users and issue password-reset codes.
+
+## Install on desktop
+
+Open the deployed site in Chrome or Microsoft Edge and choose **Install on this PC**.
+If the browser does not show its install prompt, open the browser menu and select
+**Apps → Install this site as an app**. The Windows desktop installer is built with
+`npm run build:desktop`.

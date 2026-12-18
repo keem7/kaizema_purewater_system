@@ -4,6 +4,17 @@
   "buildCommand": null,
   "installCommand": "npm install --omit=dev",
   "outputDirectory": null,
+  "headers": [
+    {
+      "source": "/service-worker.js",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "no-cache"
+        }
+      ]
+    }
+  ],
   "rewrites": [
     {
       "source": "/health",
