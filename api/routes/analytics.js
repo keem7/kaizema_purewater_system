@@ -4,6 +4,7 @@ const { getServiceClient } = require('../middleware/serviceClient');
 const { getUnitPrice } = require('../middleware/settings');
 
 const router = express.Router();
+const REPORT_PAGE_SIZE = 1000;
 
 function isValidDate(value) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(String(value || ''))) return false;
@@ -15,6 +16,89 @@ function addTo(map, key, initial, update) {
   if (!map.has(key)) map.set(key, initial);
   update(map.get(key));
 }
+
+function getReportRange(query) {
+  const { from, to } = query;
+  if (!isValidDate(from) || !isValidDate(to) || from > to) return null;
+  return { from, to };
+}
+
+async function loadReportData(client, from, to) {
+  const [records, trips, expenses, sessions] = await Promise.all([
+    loadReportRows(client, 'records', 'date', from, to),
+    loadReportRows(client, 'distribution_trips', 'work_date', from, to),
+    loadReportRows(client, 'daily_expenses', 'work_date', from, to),
+    loadReportRows(client, 'attendance_sessions', 'work_date', from, to),
+  ]);
+  const now = Date.now();
+  const timedSessions = sessions.map(session => {
+    const elapsed = session.clock_out_at
+      ? Math.max(0, Math.floor((new Date(session.clock_out_at).getTime() - new Date(session.clock_in_at).getTime()) / 60000))
+      : Math.max(0, Math.floor((now - new Date(session.clock_in_at).getTime()) / 60000));
+    const workingMinutes = session.working_minutes == null ? elapsed : Number(session.working_minutes);
+    return { ...session, working_minutes: workingMinutes, working_hours: workingMinutes / 60 };
+  });
+  const unitPrice = getUnitPrice();
+  const expenseTotal = rows => rows.reduce((sum, expense) => sum + Number(expense.amount || 0), 0);
+
+  return {
+    from,
+    to,
+    generated_at: new Date().toISOString(),
+    records: records.map(record => ({
+      ...record,
+      revenue: Number(record.revenue ?? Number(record.sold || 0) * unitPrice),
+    })),
+    trips,
+    expenses,
+    sessions: timedSessions,
+    totals: {
+      production_entries: records.length,
+      bundles_produced: records.reduce((sum, record) => sum + Number(record.produced || 0), 0),
+      production_bundles_sold: records.reduce((sum, record) => sum + Number(record.sold || 0), 0),
+      bundles_with_issues: records.reduce((sum, record) => sum + Number(record.issues || 0), 0),
+      sales_revenue: records.reduce((sum, record) => sum + Number(record.revenue ?? Number(record.sold || 0) * unitPrice), 0),
+      distribution_trips: trips.length,
+      bundles_loaded: trips.reduce((sum, trip) => sum + Number(trip.bundles_loaded || 0), 0),
+      distribution_bundles_sold: trips.reduce((sum, trip) => sum + Number(trip.bundles_sold || 0), 0),
+      bundles_returned: trips.reduce((sum, trip) => sum + Number(trip.bundles_returned || 0), 0),
+      distribution_revenue: trips.reduce((sum, trip) => sum + Number(trip.revenue || 0), 0),
+      expenses: expenseTotal(expenses),
+      fuel_expenses: expenseTotal(expenses.filter(row => row.category === 'Fuel')),
+      water_expenses: expenseTotal(expenses.filter(row => row.category === 'Water supply')),
+      repair_expenses: expenseTotal(expenses.filter(row => row.category === 'Vehicle damage and repairs')),
+      attendance_sessions: timedSessions.length,
+      working_hours: timedSessions.reduce((sum, session) => sum + session.working_hours, 0),
+    },
+  };
+}
+
+async function loadReportRows(client, table, dateColumn, from, to) {
+  const rows = [];
+  for (let offset = 0; ; offset += REPORT_PAGE_SIZE) {
+    const { data, error } = await client.from(table).select('*')
+      .gte(dateColumn, from).lte(dateColumn, to)
+      .order(dateColumn, { ascending: true })
+      .order('id', { ascending: true })
+      .range(offset, offset + REPORT_PAGE_SIZE - 1);
+    if (error) throw new Error(error.message);
+    const page = data || [];
+    rows.push(...page);
+    if (page.length < REPORT_PAGE_SIZE) return rows;
+  }
+}
+
+router.get('/admin/reports', requireAuth, requireAdmin, async (req, res) => {
+  const range = getReportRange(req.query);
+  if (!range) return res.status(400).json({ error: 'Provide a valid date range with from on or before to' });
+  const client = getServiceClient();
+  if (!client) return res.status(500).json({ error: 'Database credentials not configured' });
+  try {
+    res.json(await loadReportData(client, range.from, range.to));
+  } catch (error) {
+    res.status(500).json({ error: error.message || 'Could not load report data' });
+  }
+});
 
 router.get('/admin/analytics', requireAuth, requireAdmin, async (req, res) => {
   const to = req.query.to || new Date().toISOString().slice(0, 10);

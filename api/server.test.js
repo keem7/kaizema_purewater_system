@@ -18,19 +18,17 @@ function makeFakeDb(seedUsers = [], seedRecords = []) {
   const tables = {
     users: seedUsers.map(u => ({ ...u })),
     records: seedRecords.map(r => ({ ...r })),
-    password_resets: [],
     settings: [{ id: 1, unit_price: 10, updated_at: new Date().toISOString() }],
     distribution_trips: [],
     daily_expenses: [],
     attendance_sessions: [],
     attendance_events: [],
   };
-  const nextId = { users: tables.users.length, records: tables.records.length, password_resets: 0, distribution_trips: 0, daily_expenses: 0, attendance_sessions: 0, attendance_events: 0 };
+  const nextId = { users: tables.users.length, records: tables.records.length, distribution_trips: 0, daily_expenses: 0, attendance_sessions: 0, attendance_events: 0 };
 
   function tableRows(table) {
     if (table === 'users') return tables.users;
     if (table === 'records') return tables.records;
-    if (table === 'password_resets') return tables.password_resets;
     if (table === 'settings') return tables.settings;
     if (table === 'distribution_trips') return tables.distribution_trips;
     if (table === 'daily_expenses') return tables.daily_expenses;
@@ -90,18 +88,20 @@ function makeFakeDb(seedUsers = [], seedRecords = []) {
   }
 
   function build(table) {
-    const state = { table, filters: {}, cols: '*', order: null, limit: null };
+    const state = { table, filters: {}, cols: '*', order: [], limit: null, range: null };
     function snapshot() {
       let data = tableRows(state.table).filter(r => match(r, state.filters)).map(r => project(r, state.cols));
-      if (state.order) {
-        const [col, opts] = state.order;
+      if (state.order.length) {
         data = [...data].sort((a, b) => {
-          if (a[col] < b[col]) return opts && opts.ascending === false ? 1 : -1;
-          if (a[col] > b[col]) return opts && opts.ascending === false ? -1 : 1;
+          for (const [col, opts] of state.order) {
+            if (a[col] < b[col]) return opts && opts.ascending === false ? 1 : -1;
+            if (a[col] > b[col]) return opts && opts.ascending === false ? -1 : 1;
+          }
           return 0;
         });
       }
       if (state.limit != null) data = data.slice(0, state.limit);
+      if (state.range) data = data.slice(state.range[0], state.range[1] + 1);
       return data;
     }
     const q = {
@@ -115,8 +115,9 @@ function makeFakeDb(seedUsers = [], seedRecords = []) {
       is(col, val) { state.filters[col] = { is: val }; return q; },
       gt(col, val) { state.filters[col] = { gt: val }; return q; },
       not(col, val) { state.filters[col] = { not: val }; return q; },
-      order(col, opts) { state.order = [col, opts || {}]; return q; },
+      order(col, opts) { state.order.push([col, opts || {}]); return q; },
       limit(n) { state.limit = n; return q; },
+      range(start, end) { state.range = [start, end]; return q; },
       maybeSingle() { return Promise.resolve({ data: snapshot()[0] || null, error: null }); },
       single() { return Promise.resolve({ data: snapshot()[0] || null, error: null }); },
       then(resolve, reject) { return Promise.resolve({ data: snapshot(), error: null, count: snapshot().length }).then(resolve, reject); },
@@ -283,6 +284,69 @@ test('GET /api/admin/analytics is admin-only and aggregates employee sales', asy
   });
 });
 
+test('GET /api/admin/reports includes complete records from both selected boundary dates', async () => {
+  const fake = makeFakeDb([
+    { id: 1, username: 'Admin', role: 'admin', password_hash: 'unused', password_algo: 'bcrypt' },
+  ], [
+    { date: '2026-12-09', produced: 900, sold: 900, issues: 0, revenue: 9000 },
+    { date: '2026-12-10', produced: 100, sold: 80, issues: 2, revenue: 800, notes: 'From boundary' },
+    { date: '2026-12-20', produced: 50, sold: 40, issues: 1, revenue: 400, notes: 'To boundary' },
+    { date: '2026-12-21', produced: 700, sold: 700, issues: 0, revenue: 7000 },
+  ]);
+  fake._tables.distribution_trips.push({
+    work_date: '2026-12-20', vehicle_registration: 'KA-123', driver_name: 'Musa',
+    bundles_loaded: 20, bundles_sold: 15, bundles_returned: 5, revenue: 150,
+  });
+  fake._tables.daily_expenses.push({ work_date: '2026-12-20', category: 'Fuel', description: 'Trip fuel', amount: 25 });
+  fake._tables.attendance_sessions.push({
+    employee_name: 'Musa', position: 'Driver', work_date: '2026-12-20',
+    clock_in_at: '2026-12-20T08:00:00.000Z', clock_out_at: '2026-12-20T16:00:00.000Z', working_minutes: 480,
+  });
+  const adminToken = await signToken({ id: 1, username: 'Admin', role: 'admin' });
+  const app = require('./index');
+
+  await withFakeClient(fake, async () => {
+    await withServer(app, async port => {
+      const response = await fetch(`http://127.0.0.1:${port}/api/admin/reports?from=2026-12-10&to=2026-12-20`, {
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      assert.equal(response.status, 200);
+      const report = await response.json();
+      assert.deepEqual(report.records.map(row => row.date), ['2026-12-10', '2026-12-20']);
+      assert.equal(report.totals.bundles_produced, 150);
+      assert.equal(report.totals.distribution_trips, 1);
+      assert.equal(report.totals.bundles_returned, 5);
+      assert.equal(report.totals.fuel_expenses, 25);
+      assert.equal(report.sessions[0].working_hours, 8);
+      assert.equal(report.from, '2026-12-10');
+      assert.equal(report.to, '2026-12-20');
+    });
+  });
+});
+
+test('GET /api/admin/reports reads report rows beyond the database page limit', async () => {
+  const records = Array.from({ length: 1001 }, () => ({
+    date: '2026-12-20', produced: 1, sold: 1, issues: 0, revenue: 10,
+  }));
+  const fake = makeFakeDb([
+    { id: 1, username: 'Admin', role: 'admin', password_hash: 'unused', password_algo: 'bcrypt' },
+  ], records);
+  const adminToken = await signToken({ id: 1, username: 'Admin', role: 'admin' });
+  const app = require('./index');
+
+  await withFakeClient(fake, async () => {
+    await withServer(app, async port => {
+      const response = await fetch(`http://127.0.0.1:${port}/api/admin/reports?from=2026-12-20&to=2026-12-20`, {
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      assert.equal(response.status, 200);
+      const report = await response.json();
+      assert.equal(report.records.length, 1001);
+      assert.equal(report.totals.bundles_produced, 1001);
+    });
+  });
+});
+
 test('POST /api/auth issues a JWT for a valid bcrypt user', async () => {
   const hash = await bcrypt.hash('bangs001', 4);
   const fake = makeFakeDb([{ id: 1, username: 'Musa', role: 'employee', password_hash: hash, password_algo: 'bcrypt' }]);
@@ -318,7 +382,7 @@ test('POST /api/auth rejects an unmigrated plaintext-password user', async () =>
   });
 });
 
-test('POST /api/auth/register creates a hashed employee account', async () => {
+test('POST /api/auth/register is disabled for non-admins', async () => {
   const fake = makeFakeDb([]);
   const app = require('./index');
   await withFakeClient(fake, async () => {
@@ -327,13 +391,9 @@ test('POST /api/auth/register creates a hashed employee account', async () => {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ username: 'NewUser', password: 'newpass123' }),
       });
-      assert.equal(res.status, 201);
-      const body = await res.json();
-      assert.equal(body.user.role, 'employee');
-      assert.equal(body.user.username, 'NewUser');
-      assert.equal(fake._tables.users[0].password_algo, 'bcrypt');
-      assert.notEqual(fake._tables.users[0].password_hash, 'newpass123');
-      assert.ok(body.token);
+      assert.equal(res.status, 403);
+      assert.match((await res.json()).error, /Self-registration is disabled/);
+      assert.equal(fake._tables.users.length, 0);
     });
   });
 });
@@ -517,130 +577,17 @@ test('PUT /api/settings with bad price returns 400', async () => {
   });
 });
 
-test('POST /api/auth/forgot as employee returns 403', async () => {
-  const fake = makeFakeDb([{ id: 1, username: 'Musa', role: 'employee', password_hash: 'x', password_algo: 'bcrypt' }]);
+test('POST /api/auth/reset endpoints are unavailable', async () => {
   const app = require('./index');
-  await withFakeClient(fake, async () => {
-    await withServer(app, async port => {
-      const token = await signToken({ id: 1, username: 'Musa', role: 'employee' });
-      const res = await fetch(`http://127.0.0.1:${port}/api/auth/forgot`, {
+  await withServer(app, async port => {
+    for (const endpoint of ['/api/auth/forgot', '/api/auth/reset']) {
+      const response = await fetch(`http://127.0.0.1:${port}${endpoint}`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ user_id: 1 }),
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
       });
-      assert.equal(res.status, 403);
-    });
-  });
-});
-
-test('POST /api/auth/forgot as admin issues an 8-char code', async () => {
-  const fake = makeFakeDb([{ id: 1, username: 'Musa', role: 'employee', password_hash: 'x', password_algo: 'bcrypt' }]);
-  const app = require('./index');
-  await withFakeClient(fake, async () => {
-    await withServer(app, async port => {
-      const token = await signToken({ id: 2, username: 'Hakeem', role: 'admin' });
-      const res = await fetch(`http://127.0.0.1:${port}/api/auth/forgot`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ user_id: 1 }),
-      });
-      assert.equal(res.status, 200);
-      const body = await res.json();
-      assert.ok(/^[A-Z0-9]{8}$/.test(body.code), `code format ok, got ${body.code}`);
-      assert.ok(body.expires_at);
-      assert.equal(body.user.username, 'Musa');
-      // The reset was inserted and stored as a hash (not plaintext).
-      assert.equal(fake._tables.password_resets.length, 1);
-      assert.notEqual(fake._tables.password_resets[0].code_hash, body.code);
-    });
-  });
-});
-
-test('POST /api/auth/reset happy path', async () => {
-  const userHash = await bcrypt.hash('oldpw', 4);
-  const fake = makeFakeDb([{ id: 1, username: 'Musa', role: 'employee', password_hash: userHash, password_algo: 'bcrypt' }]);
-  const codePlain = 'ABC12345';
-  const codeHash = await bcrypt.hash(codePlain, 4);
-  fake._tables.password_resets.push({
-    id: 1, user_id: 1, code_hash: codeHash,
-    expires_at: new Date(Date.now() + 15 * 60 * 1000).toISOString(),
-    used_at: null, created_at: new Date().toISOString(),
-  });
-  const app = require('./index');
-  await withFakeClient(fake, async () => {
-    await withServer(app, async port => {
-      // wrong code → 401
-      const bad = await fetch(`http://127.0.0.1:${port}/api/auth/reset`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: 'Musa', code: 'WRONG!1', newPassword: 'newpass123' }),
-      });
-      assert.equal(bad.status, 401);
-
-      // correct code → 200
-      const ok = await fetch(`http://127.0.0.1:${port}/api/auth/reset`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: 'Musa', code: codePlain, newPassword: 'newpass123' }),
-      });
-      assert.equal(ok.status, 200);
-      assert.ok(fake._tables.password_resets[0].used_at);
-
-      // old password no longer works
-      const oldLogin = await fetch(`http://127.0.0.1:${port}/api/auth`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: 'Musa', password: 'oldpw' }),
-      });
-      assert.equal(oldLogin.status, 401);
-
-      // new password works
-      const newLogin = await fetch(`http://127.0.0.1:${port}/api/auth`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: 'Musa', password: 'newpass123' }),
-      });
-      assert.equal(newLogin.status, 200);
-    });
-  });
-});
-
-test('POST /api/auth/reset rejects an expired code', async () => {
-  const fake = makeFakeDb([{ id: 1, username: 'Musa', role: 'employee', password_hash: 'x', password_algo: 'bcrypt' }]);
-  const codePlain = 'XYZ98765';
-  const codeHash = await bcrypt.hash(codePlain, 4);
-  fake._tables.password_resets.push({
-    id: 1, user_id: 1, code_hash: codeHash,
-    expires_at: new Date(Date.now() - 60_000).toISOString(),
-    used_at: null, created_at: new Date().toISOString(),
-  });
-  const app = require('./index');
-  await withFakeClient(fake, async () => {
-    await withServer(app, async port => {
-      const res = await fetch(`http://127.0.0.1:${port}/api/auth/reset`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: 'Musa', code: codePlain, newPassword: 'newpass123' }),
-      });
-      assert.equal(res.status, 401);
-    });
-  });
-});
-
-test('POST /api/auth/reset rejects a reused code', async () => {
-  const fake = makeFakeDb([{ id: 1, username: 'Musa', role: 'employee', password_hash: 'x', password_algo: 'bcrypt' }]);
-  const codePlain = 'REUSE0001';
-  const codeHash = await bcrypt.hash(codePlain, 4);
-  fake._tables.password_resets.push({
-    id: 1, user_id: 1, code_hash: codeHash,
-    expires_at: new Date(Date.now() + 15 * 60 * 1000).toISOString(),
-    used_at: new Date().toISOString(),
-    created_at: new Date().toISOString(),
-  });
-  const app = require('./index');
-  await withFakeClient(fake, async () => {
-    await withServer(app, async port => {
-      const res = await fetch(`http://127.0.0.1:${port}/api/auth/reset`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: 'Musa', code: codePlain, newPassword: 'newpass123' }),
-      });
-      assert.equal(res.status, 401);
-    });
+      assert.equal(response.status, 404);
+    }
   });
 });
 

@@ -7,7 +7,7 @@
 <meta name="description" content="Kaizema Pure Water production, sales, and daily operations dashboard.">
 <title>Kaizema Pure Water — Production &amp; Sales</title>
 <link rel="manifest" href="/manifest.webmanifest">
-<link rel="stylesheet" href="styles.css?v=2.8">
+<link rel="stylesheet" href="styles.css?v=3.0">
 <link rel="icon" type="image/jpeg" href="logo.jpg">
 <link rel="apple-touch-icon" href="/pwa-192.png">
 </head>
@@ -29,48 +29,7 @@
       </div>
       <button class="login-btn" onclick="attemptLogin()">Sign in</button>
       <div class="login-err" id="loginErr"></div>
-      <div style="margin-top:14px; text-align:center;">
-        <a href="#" id="toggleRegisterLink" onclick="toggleRegisterForm(event)" style="font-size:0.78rem; color:var(--muted); text-decoration:none;">Create account</a>
-        &nbsp;&middot;&nbsp;
-        <a href="#" id="toggleResetLink" onclick="toggleResetForm(event)" style="font-size:0.78rem; color:var(--muted); text-decoration:none;">Use reset code</a>
-      </div>
-    </div>
-
-    <div id="registerForm" style="display:none; text-align:left;">
-      <div class="field">
-        <label for="registerUsername">Username</label>
-        <input id="registerUsername" type="text" autocomplete="username" placeholder="Choose a username">
-      </div>
-      <div class="field">
-        <label for="registerPassword">Password</label>
-        <input id="registerPassword" type="password" autocomplete="new-password" placeholder="At least 8 characters">
-      </div>
-      <button class="login-btn" onclick="attemptRegister()">Create account</button>
-      <div class="login-err" id="registerErr"></div>
-      <div style="margin-top:14px; text-align:center;">
-        <a href="#" onclick="toggleRegisterForm(event)" style="font-size:0.78rem; color:var(--muted); text-decoration:none;">Back to sign in</a>
-      </div>
-    </div>
-
-    <div id="resetForm" style="display:none; text-align:left;">
-      <div class="field">
-        <label for="resetUsername">Username</label>
-        <input id="resetUsername" type="text" autocomplete="username" placeholder="Enter username">
-      </div>
-      <div class="field">
-        <label for="resetCode">Reset code (from your admin)</label>
-        <input id="resetCode" type="text" autocomplete="one-time-code" placeholder="8-character code">
-      </div>
-      <div class="field">
-        <label for="resetNewPassword">New password</label>
-        <input id="resetNewPassword" type="password" autocomplete="new-password" placeholder="At least 8 characters">
-      </div>
-      <button class="login-btn" onclick="applyResetCode()">Update password</button>
-      <div class="login-err" id="resetErr"></div>
-      <div class="login-ok" id="resetOk" style="color:var(--good); font-size:0.78rem; margin-top:10px; min-height:16px;"></div>
-      <div style="margin-top:14px; text-align:center;">
-        <a href="#" onclick="toggleResetForm(event)" style="font-size:0.78rem; color:var(--muted); text-decoration:none;">Back to sign in</a>
-      </div>
+      <p class="form-note" style="margin-top:14px; text-align:center;">System access is limited to accounts provided by your administrator.</p>
     </div>
     <button id="loginInstallButton" class="install-app-btn" type="button" onclick="installKaizemaApp()">Install on this PC</button>
     <p id="loginInstallHint" class="install-app-hint" aria-live="polite"></p>
@@ -338,6 +297,50 @@
     <div id="viewReports" class="tab-view" style="display:none;">
       <div class="section-title"><span>REPORTS &amp; ANALYTICS SUMMARY</span><span class="line"></span></div>
       <section id="adminAnalytics" class="admin-analytics" style="display:none;">
+        <div class="panel report-builder">
+          <div class="section-title"><span>FLEXIBLE REPORT EXPORT</span><span class="line"></span></div>
+          <p class="form-note">Choose a reporting period and the operational data to include. Preview uses records saved in the Kaizema database.</p>
+          <div class="report-controls">
+            <div class="report-period-controls">
+              <div>
+                <label for="reportPeriodPreset">Reporting period</label>
+                <select id="reportPeriodPreset" onchange="applyReportPreset()">
+                  <option value="single_day">Single day</option>
+                  <option value="custom">Custom date range</option>
+                  <option value="this_week">This week</option>
+                  <option value="last_week">Last week</option>
+                  <option value="this_month" selected>This month</option>
+                  <option value="last_month">Last month</option>
+                  <option value="this_year">This year</option>
+                </select>
+              </div>
+              <div><label for="reportFrom">From</label><input id="reportFrom" type="date" onchange="invalidateReportPreview()"></div>
+              <div id="reportToField"><label for="reportTo">To</label><input id="reportTo" type="date" onchange="invalidateReportPreview()"></div>
+            </div>
+            <fieldset class="report-categories">
+              <legend>Include in report</legend>
+              <label class="report-category"><input id="reportComplete" type="checkbox" onchange="toggleCompleteReport()"> Complete operational report</label>
+              <label class="report-category"><input type="checkbox" name="reportCategory" value="production" onchange="invalidateReportPreview()"> Production records</label>
+              <label class="report-category"><input type="checkbox" name="reportCategory" value="distribution" onchange="invalidateReportPreview()"> Distribution trips</label>
+              <label class="report-category"><input type="checkbox" name="reportCategory" value="bundles" onchange="invalidateReportPreview()"> Bundles sold and returned</label>
+              <label class="report-category"><input type="checkbox" name="reportCategory" value="sales" onchange="invalidateReportPreview()"> Sales revenue</label>
+              <label class="report-category"><input type="checkbox" name="reportCategory" value="daily_expenses" onchange="invalidateReportPreview()"> Daily expenses</label>
+              <label class="report-category"><input type="checkbox" name="reportCategory" value="fuel_expenses" onchange="invalidateReportPreview()"> Fuel expenses</label>
+              <label class="report-category"><input type="checkbox" name="reportCategory" value="water_expenses" onchange="invalidateReportPreview()"> Water supply expenses</label>
+              <label class="report-category"><input type="checkbox" name="reportCategory" value="repairs" onchange="invalidateReportPreview()"> Vehicle damage and repairs</label>
+              <label class="report-category"><input type="checkbox" name="reportCategory" value="attendance" onchange="invalidateReportPreview()"> Employee attendance</label>
+              <label class="report-category"><input type="checkbox" name="reportCategory" value="working_hours" onchange="invalidateReportPreview()"> Employee working hours</label>
+            </fieldset>
+          </div>
+          <div class="report-actions">
+            <button class="tool-btn" type="button" onclick="generateReportPreview()">Preview report</button>
+            <button class="export-btn" type="button" onclick="exportReportCSV()" disabled>Export CSV</button>
+            <button class="export-btn" type="button" onclick="exportReportExcel()" disabled>Export Excel</button>
+            <button class="export-btn" type="button" onclick="printReportPreview()" disabled>Print / Save PDF</button>
+          </div>
+          <div id="reportError" class="analytics-error" role="status"></div>
+          <div id="reportPreview" class="report-preview" style="display:none;"></div>
+        </div>
         <div class="panel analytics-panel">
           <div class="analytics-heading">
             <div>
@@ -425,6 +428,6 @@
   </div>
 </div>
 
-<script src="app.js?v=2.8"></script>
+<script src="app.js?v=3.0"></script>
 </body>
 </html>

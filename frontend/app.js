@@ -18,6 +18,8 @@ let CURRENT_USER_ID = null;
 let CURRENT_TAB = 'dashboard';
 let ACTIVE_FILTER = 'all';
 let ADMIN_ANALYTICS = null;
+let REPORT_PREVIEW_DATA = null;
+let REPORT_PREVIEW_CATEGORIES = [];
 
 // ---------------- session helpers ----------------
 
@@ -91,80 +93,16 @@ function setMessage(msg, kind = 'info') {
   box.style.color = kind === 'error' ? '#FF6B6B' : '#2FD1D9';
 }
 
-function setResetMessage(msg, kind) {
-  const errBox = document.getElementById('resetErr');
-  const okBox = document.getElementById('resetOk');
-  if (errBox) errBox.textContent = kind === 'error' ? msg : '';
-  if (okBox) okBox.textContent = kind === 'ok' ? msg : '';
-}
-
 function showLogin() {
   document.getElementById('loginScreen').style.display = 'flex';
   document.getElementById('app').style.display = 'none';
   document.getElementById('loginForm').style.display = 'block';
-  document.getElementById('resetForm').style.display = 'none';
-  document.getElementById('registerForm').style.display = 'none';
   setMessage('');
-  setResetMessage('', null);
 }
 
 function showApp() {
   document.getElementById('loginScreen').style.display = 'none';
   document.getElementById('app').style.display = 'block';
-}
-
-function toggleResetForm(event) {
-  if (event) event.preventDefault();
-  const login = document.getElementById('loginForm');
-  const reset = document.getElementById('resetForm');
-  document.getElementById('registerForm').style.display = 'none';
-  const showReset = reset.style.display === 'none';
-  login.style.display = showReset ? 'none' : 'block';
-  reset.style.display = showReset ? 'block' : 'none';
-  setMessage('');
-  setResetMessage('', null);
-}
-
-function toggleRegisterForm(event) {
-  if (event) event.preventDefault();
-  const login = document.getElementById('loginForm');
-  const register = document.getElementById('registerForm');
-  document.getElementById('resetForm').style.display = 'none';
-  const showRegister = register.style.display === 'none';
-  login.style.display = showRegister ? 'none' : 'block';
-  register.style.display = showRegister ? 'block' : 'none';
-  setMessage('');
-  document.getElementById('registerErr').textContent = '';
-}
-
-async function attemptRegister() {
-  const username = document.getElementById('registerUsername').value.trim();
-  const password = document.getElementById('registerPassword').value;
-  const box = document.getElementById('registerErr');
-  box.textContent = '';
-  if (!username || !password) {
-    box.textContent = 'Enter a username and password';
-    box.style.color = '#FF6B6B';
-    return;
-  }
-  if (password.length < 8) {
-    box.textContent = 'Password must be at least 8 characters';
-    box.style.color = '#FF6B6B';
-    return;
-  }
-  const res = await fetchJson('/api/auth/register', {
-    method: 'POST',
-    body: JSON.stringify({ username, password }),
-  });
-  if (!res.ok) {
-    box.textContent = res.error || 'Could not create account';
-    box.style.color = '#FF6B6B';
-    return;
-  }
-  saveSession(res.data.token, res.data.user);
-  await fetchUnitPrice();
-  showApp();
-  await initDashboard();
 }
 
 document.getElementById('passInput').addEventListener('keydown', e => { if (e.key === 'Enter') attemptLogin(); });
@@ -194,28 +132,6 @@ async function attemptLogin() {
   } finally {
     if (btn) { btn.disabled = false; btn.textContent = 'Sign in'; }
   }
-}
-
-async function applyResetCode() {
-  const username = document.getElementById('resetUsername').value.trim();
-  const code = document.getElementById('resetCode').value.trim();
-  const newPassword = document.getElementById('resetNewPassword').value;
-  setResetMessage('', null);
-  if (!username || !code || !newPassword) {
-    setResetMessage('All fields are required', 'error'); return;
-  }
-  if (newPassword.length < 8) {
-    setResetMessage('New password must be at least 8 characters', 'error'); return;
-  }
-  const res = await fetchJson('/api/auth/reset', {
-    method: 'POST',
-    body: JSON.stringify({ username, code, newPassword }),
-  });
-  if (!res.ok) { setResetMessage(res.error || 'Could not reset password', 'error'); return; }
-  setResetMessage('Password updated. Please sign in.', 'ok');
-  document.getElementById('userInput').value = username;
-  document.getElementById('passInput').value = '';
-  toggleResetForm();
 }
 
 function logout() {
@@ -610,6 +526,429 @@ function analyticsDateDefaults() {
     from: from.toISOString().slice(0, 10),
     to: to.toISOString().slice(0, 10),
   };
+}
+
+function reportDateString(date) {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+}
+
+function applyReportPreset() {
+  invalidateReportPreview();
+  const preset = document.getElementById('reportPeriodPreset').value;
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  let from = new Date(today);
+  let to = new Date(today);
+  if (preset === 'this_week' || preset === 'last_week') {
+    const mondayOffset = (today.getDay() + 6) % 7;
+    from.setDate(today.getDate() - mondayOffset - (preset === 'last_week' ? 7 : 0));
+    to = new Date(from);
+    to.setDate(from.getDate() + 6);
+  } else if (preset === 'this_month') {
+    from = new Date(today.getFullYear(), today.getMonth(), 1);
+    to = new Date(today.getFullYear(), today.getMonth() + 1, 0);
+  } else if (preset === 'last_month') {
+    from = new Date(today.getFullYear(), today.getMonth() - 1, 1);
+    to = new Date(today.getFullYear(), today.getMonth(), 0);
+  } else if (preset === 'this_year') {
+    from = new Date(today.getFullYear(), 0, 1);
+    to = new Date(today.getFullYear(), 11, 31);
+  } else if (preset === 'custom') {
+    document.getElementById('reportToField').style.display = '';
+    return;
+  }
+  document.getElementById('reportFrom').value = reportDateString(from);
+  document.getElementById('reportTo').value = reportDateString(preset === 'single_day' ? from : to);
+  document.getElementById('reportToField').style.display = preset === 'single_day' ? 'none' : '';
+}
+
+function getSelectedReportCategories() {
+  if (document.getElementById('reportComplete').checked) {
+    return [...document.querySelectorAll('input[name="reportCategory"]')].map(input => input.value);
+  }
+  return [...document.querySelectorAll('input[name="reportCategory"]:checked')].map(input => input.value);
+}
+
+function toggleCompleteReport() {
+  invalidateReportPreview();
+  const complete = document.getElementById('reportComplete').checked;
+  document.querySelectorAll('input[name="reportCategory"]').forEach(input => {
+    input.checked = complete;
+    input.disabled = complete;
+  });
+}
+
+function invalidateReportPreview() {
+  REPORT_PREVIEW_DATA = null;
+  const preview = document.getElementById('reportPreview');
+  if (preview) preview.style.display = 'none';
+  document.querySelectorAll('.report-actions button').forEach((button, index) => {
+    if (index > 0) button.disabled = true;
+  });
+}
+
+function reportRows(data, category) {
+  const expenseRows = data.expenses || [];
+  const expenseColumns = ['Date', 'Category', 'Description', 'Amount (NLE)', 'Responsible person'];
+  const asExpense = rows => rows.map(row => [row.work_date, row.category, row.description || '', fmtMoney(Number(row.amount || 0)), row.responsible_person || '']);
+  const tripColumns = ['Date', 'Vehicle', 'Driver', 'Trip', 'Destination', 'Loaded', 'Sold', 'Returned', 'Revenue (NLE)'];
+  const trips = (data.trips || []).map(row => [
+    row.work_date, row.vehicle_registration || '', row.driver_name || '', row.trip_number ?? '',
+    row.destination || '', fmt(row.bundles_loaded), fmt(row.bundles_sold), fmt(row.bundles_returned), fmtMoney(Number(row.revenue || 0)),
+  ]);
+  const productionColumns = ['Date', 'Bundles produced', 'Bundles sold', 'Issues', 'Revenue (NLE)', 'Notes'];
+  const production = (data.records || []).map(row => [
+    row.date, fmt(row.produced), fmt(row.sold), fmt(row.issues), fmtMoney(Number(row.revenue || 0)), row.notes || '',
+  ]);
+  const attendanceColumns = ['Date', 'Employee', 'Position', 'Clock in', 'Clock out', 'Working hours'];
+  const attendance = (data.sessions || []).map(row => [
+    row.work_date, row.employee_name || '', row.position || '', reportTime(row.clock_in_at),
+    row.clock_out_at ? reportTime(row.clock_out_at) : 'Still working', Number(row.working_hours || 0).toFixed(2),
+  ]);
+  if (category === 'production') return { title: 'Production Records', columns: productionColumns, rows: production };
+  if (category === 'distribution') return { title: 'Distribution Trips', columns: tripColumns, rows: trips };
+  if (category === 'bundles') return { title: 'Bundles Sold and Returned', columns: ['Date', 'Vehicle', 'Driver', 'Trip', 'Bundles loaded', 'Bundles sold', 'Bundles returned'], rows: trips.map(row => [row[0], row[1], row[2], row[3], row[5], row[6], row[7]]) };
+  if (category === 'sales') return {
+    title: 'Sales Revenue',
+    columns: ['Date', 'Source', 'Bundles sold', 'Revenue (NLE)'],
+    rows: [
+      ...(data.records || []).map(row => [row.date, 'Production records', fmt(row.sold), fmtMoney(Number(row.revenue || 0))]),
+      ...(data.trips || []).map(row => [row.work_date, `Distribution - ${row.driver_name || ''}`, fmt(row.bundles_sold), fmtMoney(Number(row.revenue || 0))]),
+    ],
+  };
+  if (category === 'daily_expenses') return { title: 'Daily Expenses', columns: expenseColumns, rows: asExpense(expenseRows) };
+  if (category === 'fuel_expenses') return { title: 'Fuel Expenses', columns: expenseColumns, rows: asExpense(expenseRows.filter(row => row.category === 'Fuel')) };
+  if (category === 'water_expenses') return { title: 'Water Supply Expenses', columns: expenseColumns, rows: asExpense(expenseRows.filter(row => row.category === 'Water supply')) };
+  if (category === 'repairs') return { title: 'Vehicle Damage and Repairs', columns: expenseColumns, rows: asExpense(expenseRows.filter(row => row.category === 'Vehicle damage and repairs')) };
+  if (category === 'attendance') return { title: 'Employee Attendance', columns: attendanceColumns, rows: attendance };
+  const byEmployee = new Map();
+  (data.sessions || []).forEach(session => {
+    const name = String(session.employee_name || 'Unknown employee');
+    const key = name.toLocaleLowerCase();
+    if (!byEmployee.has(key)) byEmployee.set(key, { name, position: session.position || '', sessions: 0, hours: 0 });
+    const employee = byEmployee.get(key);
+    employee.sessions += 1;
+    employee.hours += Number(session.working_hours || 0);
+  });
+  return {
+    title: 'Employee Working Hours',
+    columns: ['Employee', 'Position', 'Attendance sessions', 'Total working hours'],
+    rows: [...byEmployee.values()].map(row => [row.name, row.position, row.sessions, row.hours.toFixed(2)]),
+  };
+}
+
+function reportTime(value) {
+  if (!value) return '';
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
+function reportSummaryMetrics(report, categories) {
+  const selected = new Set(categories);
+  const includes = (...values) => values.some(value => selected.has(value));
+  const metrics = [];
+  const add = (label, value, format = 'number') => metrics.push([label, value, format]);
+  if (includes('production', 'sales')) {
+    if (includes('production')) {
+      add('Production entries', report.totals.production_entries);
+      add('Bundles produced', report.totals.bundles_produced);
+    }
+    add('Production bundles sold', report.totals.production_bundles_sold);
+    add('Production sales revenue', report.totals.sales_revenue, 'money');
+  }
+  if (includes('distribution', 'bundles', 'sales')) {
+    if (includes('distribution')) add('Distribution trips', report.totals.distribution_trips);
+    if (includes('distribution', 'bundles')) {
+      add('Bundles loaded', report.totals.bundles_loaded);
+      add('Distribution bundles sold', report.totals.distribution_bundles_sold);
+      add('Bundles returned', report.totals.bundles_returned);
+    }
+    add('Distribution revenue', report.totals.distribution_revenue, 'money');
+  }
+  if (includes('daily_expenses')) add('Daily expenses', report.totals.expenses, 'money');
+  if (includes('fuel_expenses')) add('Fuel expenses', report.totals.fuel_expenses, 'money');
+  if (includes('water_expenses')) add('Water supply expenses', report.totals.water_expenses, 'money');
+  if (includes('repairs')) add('Vehicle repairs', report.totals.repair_expenses, 'money');
+  if (includes('attendance', 'working_hours')) {
+    add('Attendance sessions', report.totals.attendance_sessions);
+    add('Total working hours', Number(report.totals.working_hours || 0), 'hours');
+  }
+  return metrics;
+}
+
+function renderReportPreview() {
+  const report = REPORT_PREVIEW_DATA;
+  if (!report) return;
+  const summary = reportSummaryMetrics(report, REPORT_PREVIEW_CATEGORIES);
+  const sections = REPORT_PREVIEW_CATEGORIES.filter(category => category !== 'complete').map(category => reportRows(report, category));
+  const host = document.getElementById('reportPreview');
+  host.innerHTML = `
+    <h2>Kaizema Pure Water — Management Report</h2>
+    <div class="report-meta">Reporting period: ${escapeHtml(report.from)} to ${escapeHtml(report.to)}<br>
+      Date generated: ${escapeHtml(new Date(report.generated_at).toLocaleString())}</div>
+    <h3>Operational and financial summary</h3>
+    <div class="report-summary">${summary.map(([label, value, format]) => {
+      const formatted = format === 'money' ? fmtMoney(value) : format === 'hours' ? Number(value).toFixed(2) : fmt(value);
+      return `<div class="report-summary-card"><strong>${escapeHtml(label)}</strong><span>${escapeHtml(formatted)}</span></div>`;
+    }).join('')}</div>
+    ${sections.map(section => `
+      <h3>${escapeHtml(section.title)}</h3>
+      <div class="report-table-wrap"><table><thead><tr>${section.columns.map(column => `<th>${escapeHtml(column)}</th>`).join('')}</tr></thead>
+      <tbody>${section.rows.length
+        ? section.rows.map(row => `<tr>${row.map(value => `<td>${escapeHtml(value == null ? '' : value)}</td>`).join('')}</tr>`).join('')
+        : `<tr><td colspan="${section.columns.length}">No records in this reporting period.</td></tr>`}</tbody></table></div>
+    `).join('')}
+  `;
+  host.style.display = 'block';
+}
+
+async function generateReportPreview() {
+  invalidateReportPreview();
+  const errorHost = document.getElementById('reportError');
+  errorHost.textContent = '';
+  const preset = document.getElementById('reportPeriodPreset').value;
+  const from = document.getElementById('reportFrom').value;
+  const to = preset === 'single_day' ? from : document.getElementById('reportTo').value;
+  const categories = getSelectedReportCategories();
+  if (!from || !to || from > to) {
+    errorHost.textContent = 'Select a valid reporting period with a start date on or before the end date.';
+    return;
+  }
+  if (!categories.length) {
+    errorHost.textContent = 'Select at least one report category or choose the complete operational report.';
+    return;
+  }
+  const query = new URLSearchParams({ from, to });
+  const response = await fetchJson(`/api/admin/reports?${query}`);
+  if (!response.ok) {
+    errorHost.textContent = response.error || 'Could not load report records.';
+    return;
+  }
+  REPORT_PREVIEW_DATA = response.data;
+  REPORT_PREVIEW_CATEGORIES = categories;
+  renderReportPreview();
+  document.querySelectorAll('.report-actions button').forEach(button => { button.disabled = false; });
+}
+
+function csvCell(value) {
+  let text = String(value == null ? '' : value);
+  if (/^[=+\-@]/.test(text)) text = `'${text}`;
+  return `"${text.replace(/"/g, '""')}"`;
+}
+
+function downloadReportFile(content, type, filename) {
+  const url = URL.createObjectURL(new Blob([content], { type }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function exportReportCSV() {
+  if (!REPORT_PREVIEW_DATA) return;
+  const report = REPORT_PREVIEW_DATA;
+  const rows = [
+    ['Company', 'Kaizema Pure Water'],
+    ['Reporting period', `${report.from} to ${report.to}`],
+    ['Date generated', new Date(report.generated_at).toLocaleString()],
+    [],
+    ['Financial and operational summary'],
+    ['Metric', 'Total'],
+    ...reportSummaryMetrics(report, REPORT_PREVIEW_CATEGORIES).map(([label, value]) => [label, value]),
+  ];
+  REPORT_PREVIEW_CATEGORIES.filter(category => category !== 'complete').forEach(category => {
+    const section = reportRows(report, category);
+    rows.push([], [section.title], section.columns);
+    section.rows.forEach(row => rows.push(row));
+  });
+  const csv = rows.map(row => row.map(csvCell).join(',')).join('\r\n');
+  downloadReportFile(`\uFEFF${csv}`, 'text/csv;charset=utf-8', `kaizema_report_${report.from}_${report.to}.csv`);
+}
+
+function excelCellColumn(index) {
+  let column = '';
+  while (index > 0) {
+    const remainder = (index - 1) % 26;
+    column = String.fromCharCode(65 + remainder) + column;
+    index = Math.floor((index - 1) / 26);
+  }
+  return column;
+}
+
+function excelWorksheetXml(rows) {
+  const xmlRows = rows.map((row, rowIndex) => {
+    const cells = row.map((value, columnIndex) => {
+      if (value == null || value === '') return '';
+      const ref = `${excelCellColumn(columnIndex + 1)}${rowIndex + 1}`;
+      if (typeof value === 'number' && Number.isFinite(value)) return `<c r="${ref}"><v>${value}</v></c>`;
+      return `<c r="${ref}" t="inlineStr"><is><t xml:space="preserve">${xmlEscape(value)}</t></is></c>`;
+    }).join('');
+    return `<row r="${rowIndex + 1}">${cells}</row>`;
+  }).join('');
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>${xmlRows}</sheetData></worksheet>`;
+}
+
+function xmlEscape(value) {
+  return String(value).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '').replace(/[&<>"']/g, character => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;',
+  })[character]);
+}
+
+function reportExcelSheets(report, categories) {
+  const sheets = [{
+    name: 'Summary',
+    rows: [
+      ['Company', 'Kaizema Pure Water'],
+      ['Reporting period', `${report.from} to ${report.to}`],
+      ['Date generated', report.generated_at],
+      [],
+      ['Metric', 'Total'],
+      ...reportSummaryMetrics(report, categories).map(([label, value]) => [label, value]),
+    ],
+  }];
+  const expenses = report.expenses || [];
+  const trips = report.trips || [];
+  const records = report.records || [];
+  const sessionRows = report.sessions || [];
+  const add = (name, headers, rows) => sheets.push({ name, rows: [headers, ...rows] });
+  categories.filter(category => category !== 'complete').forEach(category => {
+    if (category === 'production') {
+      add('Production', ['Date', 'Produced', 'Sold', 'Issues', 'Revenue (NLE)', 'Notes'], records.map(row => [
+        row.date, Number(row.produced || 0), Number(row.sold || 0), Number(row.issues || 0), Number(row.revenue || 0), row.notes || '',
+      ]));
+    } else if (category === 'distribution') {
+      add('Distribution', ['Date', 'Vehicle', 'Driver', 'Trip', 'Destination', 'Loaded', 'Sold', 'Returned', 'Revenue (NLE)'], trips.map(row => [
+        row.work_date, row.vehicle_registration || '', row.driver_name || '', Number(row.trip_number || 0), row.destination || '',
+        Number(row.bundles_loaded || 0), Number(row.bundles_sold || 0), Number(row.bundles_returned || 0), Number(row.revenue || 0),
+      ]));
+    } else if (category === 'bundles') {
+      add('Bundles', ['Date', 'Vehicle', 'Driver', 'Trip', 'Loaded', 'Sold', 'Returned'], trips.map(row => [
+        row.work_date, row.vehicle_registration || '', row.driver_name || '', Number(row.trip_number || 0),
+        Number(row.bundles_loaded || 0), Number(row.bundles_sold || 0), Number(row.bundles_returned || 0),
+      ]));
+    } else if (category === 'sales') {
+      add('Sales', ['Date', 'Source', 'Bundles sold', 'Revenue (NLE)'], [
+        ...records.map(row => [row.date, 'Production records', Number(row.sold || 0), Number(row.revenue || 0)]),
+        ...trips.map(row => [row.work_date, `Distribution - ${row.driver_name || ''}`, Number(row.bundles_sold || 0), Number(row.revenue || 0)]),
+      ]);
+    } else if (['daily_expenses', 'fuel_expenses', 'water_expenses', 'repairs'].includes(category)) {
+      const match = {
+        fuel_expenses: 'Fuel',
+        water_expenses: 'Water supply',
+        repairs: 'Vehicle damage and repairs',
+      }[category];
+      const categoryRows = match ? expenses.filter(row => row.category === match) : expenses;
+      const name = { daily_expenses: 'Daily Expenses', fuel_expenses: 'Fuel Expenses', water_expenses: 'Water Expenses', repairs: 'Vehicle Repairs' }[category];
+      add(name, ['Date', 'Category', 'Description', 'Amount (NLE)', 'Responsible person', 'Notes'], categoryRows.map(row => [
+        row.work_date, row.category, row.description || '', Number(row.amount || 0), row.responsible_person || '', row.notes || '',
+      ]));
+    } else if (category === 'attendance') {
+      add('Attendance', ['Date', 'Employee', 'Position', 'Clock in', 'Clock out', 'Working hours'], sessionRows.map(row => [
+        row.work_date, row.employee_name || '', row.position || '', row.clock_in_at || '', row.clock_out_at || 'Still working', Number(row.working_hours || 0),
+      ]));
+    } else if (category === 'working_hours') {
+      const byEmployee = new Map();
+      sessionRows.forEach(row => {
+        const key = String(row.employee_name || 'Unknown employee').toLocaleLowerCase();
+        if (!byEmployee.has(key)) byEmployee.set(key, { name: row.employee_name || 'Unknown employee', position: row.position || '', sessions: 0, hours: 0 });
+        const person = byEmployee.get(key);
+        person.sessions += 1;
+        person.hours += Number(row.working_hours || 0);
+      });
+      add('Working Hours', ['Employee', 'Position', 'Attendance sessions', 'Total working hours'], [...byEmployee.values()].map(row => [
+        row.name, row.position, row.sessions, Number(row.hours.toFixed(2)),
+      ]));
+    }
+  });
+  return sheets;
+}
+
+function zipU16(value) {
+  const bytes = new Uint8Array(2);
+  new DataView(bytes.buffer).setUint16(0, value, true);
+  return bytes;
+}
+
+function zipU32(value) {
+  const bytes = new Uint8Array(4);
+  new DataView(bytes.buffer).setUint32(0, value >>> 0, true);
+  return bytes;
+}
+
+function joinBytes(parts) {
+  const size = parts.reduce((total, part) => total + part.length, 0);
+  const output = new Uint8Array(size);
+  let offset = 0;
+  parts.forEach(part => { output.set(part, offset); offset += part.length; });
+  return output;
+}
+
+function zipCrc32(bytes) {
+  let crc = 0xFFFFFFFF;
+  bytes.forEach(byte => {
+    crc ^= byte;
+    for (let bit = 0; bit < 8; bit++) crc = (crc >>> 1) ^ ((crc & 1) ? 0xEDB88320 : 0);
+  });
+  return (crc ^ 0xFFFFFFFF) >>> 0;
+}
+
+function createStoredZip(files) {
+  const encoder = new TextEncoder();
+  const localParts = [];
+  const centralParts = [];
+  let localOffset = 0;
+  files.forEach(file => {
+    const name = encoder.encode(file.name);
+    const data = encoder.encode(file.content);
+    const crc = zipCrc32(data);
+    const header = joinBytes([
+      zipU32(0x04034B50), zipU16(20), zipU16(0x0800), zipU16(0), zipU16(0), zipU16(0),
+      zipU32(crc), zipU32(data.length), zipU32(data.length), zipU16(name.length), zipU16(0), name,
+    ]);
+    localParts.push(header, data);
+    centralParts.push(joinBytes([
+      zipU32(0x02014B50), zipU16(20), zipU16(20), zipU16(0x0800), zipU16(0), zipU16(0), zipU16(0),
+      zipU32(crc), zipU32(data.length), zipU32(data.length), zipU16(name.length), zipU16(0), zipU16(0),
+      zipU16(0), zipU16(0), zipU32(0), zipU32(localOffset), name,
+    ]));
+    localOffset += header.length + data.length;
+  });
+  const centralDirectory = joinBytes(centralParts);
+  const end = joinBytes([
+    zipU32(0x06054B50), zipU16(0), zipU16(0), zipU16(files.length), zipU16(files.length),
+    zipU32(centralDirectory.length), zipU32(localOffset), zipU16(0),
+  ]);
+  return joinBytes([...localParts, centralDirectory, end]);
+}
+
+function createXlsxBlob(report, categories) {
+  const sheets = reportExcelSheets(report, categories);
+  const files = [
+    { name: '[Content_Types].xml', content: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>${sheets.map((sheet, index) => `<Override PartName="/xl/worksheets/sheet${index + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('')}</Types>` },
+    { name: '_rels/.rels', content: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>' },
+    { name: 'xl/workbook.xml', content: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>${sheets.map((sheet, index) => `<sheet name="${xmlEscape(sheet.name)}" sheetId="${index + 1}" r:id="rId${index + 1}"/>`).join('')}</sheets></workbook>` },
+    { name: 'xl/_rels/workbook.xml.rels', content: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${sheets.map((sheet, index) => `<Relationship Id="rId${index + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${index + 1}.xml"/>`).join('')}</Relationships>` },
+    ...sheets.map((sheet, index) => ({ name: `xl/worksheets/sheet${index + 1}.xml`, content: excelWorksheetXml(sheet.rows) })),
+  ];
+  return new Blob([createStoredZip(files)], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+}
+
+function exportReportExcel() {
+  if (!REPORT_PREVIEW_DATA) return;
+  const report = REPORT_PREVIEW_DATA;
+  const categories = REPORT_PREVIEW_CATEGORIES;
+  const workbook = createXlsxBlob(report, categories);
+  downloadReportFile(workbook, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', `kaizema_report_${report.from}_${report.to}.xlsx`);
+}
+
+function printReportPreview() {
+  if (!REPORT_PREVIEW_DATA) return;
+  document.body.classList.add('report-printing');
+  window.print();
+  window.setTimeout(() => document.body.classList.remove('report-printing'), 500);
 }
 
 async function loadAdminAnalytics() {
@@ -1051,7 +1390,6 @@ function renderUsers() {
         </div>
         <div style="display:flex; gap:8px; flex-wrap:wrap;">
           <button class="row-del" data-action="edit-user" data-id="${user.id}" data-username="${safeUsername}" data-role="${safeRole}">Edit</button>
-          <button class="row-del" data-action="reset-user" data-id="${user.id}" data-username="${safeUsername}">Reset pass</button>
           ${isSelf ? '' : `<button class="row-del danger" data-action="delete-user" data-id="${user.id}" data-username="${safeUsername}">Delete</button>`}
         </div>
       </div>
@@ -1102,41 +1440,6 @@ async function editUser(id, currentUsername, currentRole) {
   renderUsers();
 }
 
-async function triggerPasswordReset(id, username) {
-  const res = await fetchJson('/api/auth/forgot', {
-    method: 'POST',
-    body: JSON.stringify({ user_id: id }),
-  });
-  if (!res.ok) { alert(res.error || 'Could not issue reset code'); return; }
-  showResetCodeModal(res.data);
-}
-
-function showResetCodeModal(data) {
-  const backdrop = document.createElement('div');
-  backdrop.className = 'modal-backdrop';
-  backdrop.onclick = (e) => { if (e.target === backdrop) backdrop.remove(); };
-
-  const safeUsername = escapeHtml(data.user.username);
-  const safeCode = escapeHtml(data.code);
-  const safeExpires = escapeHtml(new Date(data.expires_at).toLocaleString());
-
-  backdrop.innerHTML = `
-    <div class="modal" role="dialog" aria-modal="true">
-      <h2>Reset code for ${safeUsername}</h2>
-      <p style="font-size:0.85rem; color:var(--muted); margin-bottom:12px;">
-        Share this code with the user. It expires in 15 minutes and can be used only once.
-      </p>
-      <div class="code-display" onclick="navigator.clipboard && navigator.clipboard.writeText('${safeCode}')" title="Click to copy">${safeCode}</div>
-      <div class="expires">Expires: ${safeExpires}</div>
-      <div class="actions">
-        <button class="login-btn" onclick="navigator.clipboard && navigator.clipboard.writeText('${safeCode}'); this.textContent='Copied'">Copy code</button>
-        <button class="row-del" onclick="this.closest('.modal-backdrop').remove()">Close</button>
-      </div>
-    </div>
-  `;
-  document.body.appendChild(backdrop);
-}
-
 async function deleteUser(id) {
   if (!confirm('Delete this user?')) return;
   const response = await fetchJson(`/api/users/${id}`, { method: 'DELETE' });
@@ -1160,7 +1463,6 @@ document.addEventListener('click', (event) => {
   const username = btn.getAttribute('data-username');
   const role = btn.getAttribute('data-role');
   if (action === 'edit-user') editUser(id, username, role);
-  else if (action === 'reset-user') triggerPasswordReset(id, username);
   else if (action === 'delete-user') deleteUser(id);
 });
 
@@ -1183,6 +1485,7 @@ function renderAll() {
     const to = document.getElementById('analyticsTo');
     if (from && !from.value) from.value = dates.from;
     if (to && !to.value) to.value = dates.to;
+    if (!document.getElementById('reportFrom').value) applyReportPreset();
   }
 
   const unitPriceInput = document.getElementById('unitPriceInput');
