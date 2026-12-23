@@ -8,7 +8,22 @@ const EXPENSE_CATEGORIES = new Set(['Fuel', 'Water supply', 'Vehicle damage and 
 const POSITIONS = new Set(['Operator', 'Manager', 'Driver', 'Apprentice']);
 
 function isIsoDate(value) {
-  return /^\d{4}-\d{2}-\d{2}$/.test(String(value || ''));
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(value || ''))) return false;
+  const parsed = new Date(`${value}T00:00:00.000Z`);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+}
+
+function isClockTime(value) {
+  return /^([01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/.test(String(value || ''));
+}
+
+function clockTimeSeconds(value) {
+  const [hours, minutes, seconds = '0'] = String(value).split(':');
+  return Number(hours) * 3600 + Number(minutes) * 60 + Number(seconds);
+}
+
+function normalizeEmployeeName(value) {
+  return String(value || '').trim().toLowerCase();
 }
 
 function number(value, fallback = 0) {
@@ -241,6 +256,100 @@ router.post('/operations/attendance/clock-out', requireAuth, async (req, res) =>
   const { error: eventError } = await client.from('attendance_events').insert([event]);
   if (eventError) return res.status(500).json({ error: eventError.message });
   res.json({ ok: true, session: { ...session, clock_out_at: event.event_at, working_minutes: workingMinutes }, event });
+});
+
+router.get('/operations/attendance-logbook/:date', requireAuth, async (req, res) => {
+  const date = req.params.date;
+  if (!isIsoDate(date)) return res.status(400).json({ error: 'Valid date required' });
+  const client = getServiceClient();
+  if (!client) return res.status(500).json({ error: 'Database credentials not configured' });
+  const { data, error } = await client.from('attendance_logbook').select('*')
+    .eq('work_date', date)
+    .order('employee_name', { ascending: true });
+  if (error) return res.status(500).json({ error: error.message });
+  res.json(data || []);
+});
+
+router.post('/operations/attendance-logbook', requireAuth, async (req, res) => {
+  const body = req.body || {};
+  if (!isIsoDate(body.work_date) || !String(body.employee_name || '').trim() ||
+      !POSITIONS.has(body.position) || !isClockTime(body.clock_in_time) ||
+      !isClockTime(body.clock_out_time)) {
+    return res.status(400).json({ error: 'Date, employee, valid position, clock-in, and clock-out are required' });
+  }
+  if (clockTimeSeconds(body.clock_out_time) < clockTimeSeconds(body.clock_in_time)) {
+    return res.status(400).json({ error: 'Clock-out cannot be earlier than clock-in' });
+  }
+
+  const client = getServiceClient();
+  if (!client) return res.status(500).json({ error: 'Database credentials not configured' });
+  const employeeName = String(body.employee_name).trim();
+  const employeeKey = normalizeEmployeeName(employeeName);
+  const { data: existing, error: findError } = await client.from('attendance_logbook')
+    .select('id')
+    .eq('work_date', body.work_date)
+    .eq('employee_key', employeeKey)
+    .maybeSingle();
+  if (findError) return res.status(500).json({ error: findError.message });
+  if (existing) return res.status(409).json({ error: 'Attendance is already recorded for this employee and date' });
+
+  const { data, error } = await client.from('attendance_logbook').insert([{
+    employee_name: employeeName,
+    employee_key: employeeKey,
+    position: body.position,
+    work_date: body.work_date,
+    clock_in_time: body.clock_in_time,
+    clock_out_time: body.clock_out_time,
+    attendance_status: 'present',
+    created_by: req.user.id,
+    updated_by: req.user.id,
+  }]).select('*');
+  if (error) return res.status(error.code === '23505' ? 409 : 500).json({ error: error.message });
+  res.status(201).json({ ok: true, data: data && data[0] });
+});
+
+router.put('/operations/attendance-logbook/:id', requireAuth, async (req, res) => {
+  const client = getServiceClient();
+  if (!client) return res.status(500).json({ error: 'Database credentials not configured' });
+  const { data: existing, error: findError } = await client.from('attendance_logbook')
+    .select('*')
+    .eq('id', req.params.id)
+    .maybeSingle();
+  if (findError) return res.status(500).json({ error: findError.message });
+  if (!existing) return res.status(404).json({ error: 'Attendance record not found' });
+
+  const body = req.body || {};
+  const employeeName = Object.prototype.hasOwnProperty.call(body, 'employee_name')
+    ? String(body.employee_name || '').trim()
+    : existing.employee_name;
+  const position = Object.prototype.hasOwnProperty.call(body, 'position') ? body.position : existing.position;
+  const workDate = Object.prototype.hasOwnProperty.call(body, 'work_date') ? body.work_date : existing.work_date;
+  const clockIn = Object.prototype.hasOwnProperty.call(body, 'clock_in_time') ? body.clock_in_time : existing.clock_in_time;
+  const clockOut = Object.prototype.hasOwnProperty.call(body, 'clock_out_time') ? body.clock_out_time : existing.clock_out_time;
+  if (!employeeName || !POSITIONS.has(position) || !isIsoDate(workDate) ||
+      !isClockTime(clockIn) || !isClockTime(clockOut)) {
+    return res.status(400).json({ error: 'Attendance details are invalid' });
+  }
+  if (clockTimeSeconds(clockOut) < clockTimeSeconds(clockIn)) {
+    return res.status(400).json({ error: 'Clock-out cannot be earlier than clock-in' });
+  }
+
+  const update = {
+    employee_name: employeeName,
+    employee_key: normalizeEmployeeName(employeeName),
+    position,
+    work_date: workDate,
+    clock_in_time: clockIn,
+    clock_out_time: clockOut,
+    updated_at: new Date().toISOString(),
+    updated_by: req.user.id,
+  };
+  const { data, error } = await client.from('attendance_logbook')
+    .update(update)
+    .eq('id', req.params.id)
+    .select('*');
+  if (error) return res.status(error.code === '23505' ? 409 : 500).json({ error: error.message });
+  res.json({ ok: true, data: data && data[0] });
 });
 
 module.exports = router;

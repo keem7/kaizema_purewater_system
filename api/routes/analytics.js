@@ -88,7 +88,7 @@ async function loadReportRows(client, table, dateColumn, from, to) {
   }
 }
 
-router.get('/admin/reports', requireAuth, requireAdmin, async (req, res) => {
+router.get('/admin/reports', requireAuth, async (req, res) => {
   const range = getReportRange(req.query);
   if (!range) return res.status(400).json({ error: 'Provide a valid date range with from on or before to' });
   const client = getServiceClient();

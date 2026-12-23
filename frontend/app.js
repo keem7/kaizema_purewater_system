@@ -20,6 +20,9 @@ let ACTIVE_FILTER = 'all';
 let ADMIN_ANALYTICS = null;
 let REPORT_PREVIEW_DATA = null;
 let REPORT_PREVIEW_CATEGORIES = [];
+let RECORD_EDIT_DATE = null;
+let ATTENDANCE_LOGBOOK = [];
+let ATTENDANCE_LOGBOOK_EDIT_ID = null;
 
 // ---------------- session helpers ----------------
 
@@ -193,6 +196,8 @@ function setDateShortcut(type) {
 function loadSelectedRecordIntoForm() {
   const date = selectedOperationsDate();
   const record = RECORDS.find(item => item.date === date);
+  RECORD_EDIT_DATE = record ? date : null;
+  document.getElementById('recordSaveButton').textContent = record ? 'Update saved record' : 'Save record';
   document.getElementById('f_produced').value = record ? record.produced : '';
   document.getElementById('f_sold').value = record ? record.sold : '';
   document.getElementById('f_issues').value = record ? record.issues : '';
@@ -356,7 +361,7 @@ function renderChart() {
 function renderHistory() {
   const body = document.getElementById('historyBody');
   const empty = document.getElementById('emptyState');
-  const wrap = document.querySelector('.table-wrap');
+  const wrap = document.getElementById('recordsTableWrap');
   if (!body) return;
 
   let filtered = [...RECORDS];
@@ -379,8 +384,7 @@ function renderHistory() {
   if (wrap) wrap.style.display = 'block';
   if (empty) empty.style.display = 'none';
 
-  const rows = [...filtered].reverse().map((r, idxRev) => {
-    const idx = filtered.length - 1 - idxRev;
+  const rows = filtered.map((r, idx) => {
     const prev = filtered[idx - 1];
     const revenue = r.sold * UNIT_PRICE;
     const sellThrough = r.produced > 0 ? ((r.sold / r.produced) * 100).toFixed(1) : '0.0';
@@ -392,8 +396,8 @@ function renderHistory() {
       deltaCell = `<span class="badge ${cls}">${arrow} ${Math.abs(dRev).toFixed(1)}%</span>`;
     }
     const notesStr = escapeHtml(r.notes || '—');
-    const deleteButton = CURRENT_ROLE === 'admin' ? `<td><button class="row-del" onclick="deleteRecord('${r.date}')">Delete</button></td>` : '<td></td>';
-    return `<tr><td class="mono-cell">${r.date}</td><td class="mono-cell">${fmt(r.produced)}</td><td class="mono-cell">${fmt(r.sold)}</td><td class="mono-cell">${fmt(r.issues)}</td><td class="mono-cell">${sellThrough}%</td><td class="mono-cell">${fmtMoney(revenue)}</td><td>${deltaCell}</td><td style="font-size:0.78rem; color:var(--muted); max-width:180px; overflow:hidden; text-overflow:ellipsis;">${notesStr}</td>${deleteButton}</tr>`;
+    const actions = `<td><button class="tool-btn" onclick="editRecord('${r.date}')">Edit</button>${CURRENT_ROLE === 'admin' ? ` <button class="row-del" onclick="deleteRecord('${r.date}')">Delete</button>` : ''}</td>`;
+    return `<tr><td class="mono-cell">${r.date}</td><td class="mono-cell">${fmt(r.produced)}</td><td class="mono-cell">${fmt(r.sold)}</td><td class="mono-cell">${fmt(r.issues)}</td><td class="mono-cell">${sellThrough}%</td><td class="mono-cell">${fmtMoney(revenue)}</td><td>${deltaCell}</td><td style="font-size:0.78rem; color:var(--muted); max-width:180px; overflow:hidden; text-overflow:ellipsis;">${notesStr}</td>${actions}</tr>`;
   }).join('');
   body.innerHTML = rows;
   filterHistory();
@@ -1112,8 +1116,9 @@ async function saveRecord() {
     if (!confirm('Sold + issues is more than bundles produced for this date. Save anyway?')) return;
   }
 
-  const response = await fetchJson('/api/records', {
-    method: 'POST',
+  const editing = RECORD_EDIT_DATE === date;
+  const response = await fetchJson(editing ? `/api/records/${date}` : '/api/records', {
+    method: editing ? 'PUT' : 'POST',
     body: JSON.stringify({ date, produced, sold, issues, notes }),
   });
   if (!response.ok) {
@@ -1122,11 +1127,34 @@ async function saveRecord() {
   }
   await loadRecords();
   renderAll();
+  RECORD_EDIT_DATE = null;
+  document.getElementById('formNote').textContent = 'Record saved successfully.';
   document.getElementById('f_produced').value = '';
   document.getElementById('f_sold').value = '';
   document.getElementById('f_issues').value = '';
   document.getElementById('f_notes').value = '';
   updateRevenuePreview();
+}
+
+async function editRecord(date) {
+  const response = await fetchJson(`/api/records/${encodeURIComponent(date)}`);
+  if (!response.ok) {
+    alert(response.error || 'Could not load the selected record.');
+    return;
+  }
+  const record = response.data;
+  document.getElementById('f_date').value = date;
+  await loadDailyOperations();
+  await loadAttendanceLogbook();
+  loadSelectedRecordIntoForm();
+  document.getElementById('f_produced').value = record.produced;
+  document.getElementById('f_sold').value = record.sold;
+  document.getElementById('f_issues').value = record.issues;
+  document.getElementById('f_notes').value = record.notes || '';
+  RECORD_EDIT_DATE = date;
+  document.getElementById('formNote').textContent = `Editing the saved record for ${date}.`;
+  updateRevenuePreview();
+  document.getElementById('employeePanel').scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 
 async function deleteRecord(date) {
@@ -1156,6 +1184,79 @@ let DAILY_OPERATIONS = null;
 
 function selectedOperationsDate() {
   return document.getElementById('f_date')?.value || todayISO();
+}
+
+async function loadAttendanceLogbook() {
+  const date = encodeURIComponent(selectedOperationsDate());
+  const response = await fetchJson(`/api/operations/attendance-logbook/${date}`);
+  const note = document.getElementById('attendanceLogbookNote');
+  if (!response.ok) {
+    ATTENDANCE_LOGBOOK = [];
+    if (note) note.textContent = response.error || 'Could not load attendance logbook.';
+    renderAttendanceLogbook();
+    return;
+  }
+  ATTENDANCE_LOGBOOK = response.data || [];
+  if (note) note.textContent = 'Select the work date above. Logbook times can be entered retrospectively.';
+  renderAttendanceLogbook();
+}
+
+function renderAttendanceLogbook() {
+  const body = document.getElementById('attendanceLogbookBody');
+  const empty = document.getElementById('attendanceLogbookEmpty');
+  if (!body || !empty) return;
+  if (!ATTENDANCE_LOGBOOK.length) {
+    body.innerHTML = '';
+    empty.style.display = 'block';
+    return;
+  }
+  empty.style.display = 'none';
+  body.innerHTML = ATTENDANCE_LOGBOOK.map(entry => `<tr>
+    <td>${escapeHtml(entry.employee_name)}</td>
+    <td>${escapeHtml(entry.position)}</td>
+    <td class="mono-cell">${escapeHtml(entry.clock_in_time.slice(0, 5))}</td>
+    <td class="mono-cell">${escapeHtml(entry.clock_out_time.slice(0, 5))}</td>
+    <td class="mono-cell">${escapeHtml(entry.work_date)}</td>
+    <td>${escapeHtml(entry.attendance_status)}</td>
+    <td><button class="tool-btn" onclick="editAttendanceLogbook('${escapeHtml(entry.id)}')">Edit</button></td>
+  </tr>`).join('');
+}
+
+function editAttendanceLogbook(id) {
+  const entry = ATTENDANCE_LOGBOOK.find(item => String(item.id) === String(id));
+  if (!entry) {
+    alert('Could not find the selected attendance entry.');
+    return;
+  }
+  document.getElementById('f_date').value = entry.work_date;
+  document.getElementById('attendance_employee').value = entry.employee_name;
+  document.getElementById('attendance_position').value = entry.position;
+  document.getElementById('attendance_clock_in').value = entry.clock_in_time.slice(0, 5);
+  document.getElementById('attendance_clock_out').value = entry.clock_out_time.slice(0, 5);
+  ATTENDANCE_LOGBOOK_EDIT_ID = entry.id;
+  document.getElementById('attendanceLogbookNote').textContent = `Editing ${entry.employee_name}'s attendance for ${entry.work_date}.`;
+}
+
+async function saveAttendanceLogbook() {
+  const body = {
+    work_date: selectedOperationsDate(),
+    employee_name: document.getElementById('attendance_employee').value.trim(),
+    position: document.getElementById('attendance_position').value,
+    clock_in_time: document.getElementById('attendance_clock_in').value,
+    clock_out_time: document.getElementById('attendance_clock_out').value,
+  };
+  const editing = ATTENDANCE_LOGBOOK_EDIT_ID != null;
+  const url = editing
+    ? `/api/operations/attendance-logbook/${encodeURIComponent(ATTENDANCE_LOGBOOK_EDIT_ID)}`
+    : '/api/operations/attendance-logbook';
+  const response = await fetchJson(url, { method: editing ? 'PUT' : 'POST', body: JSON.stringify(body) });
+  if (!response.ok) {
+    document.getElementById('attendanceLogbookNote').textContent = response.error || 'Could not save attendance.';
+    return;
+  }
+  ATTENDANCE_LOGBOOK_EDIT_ID = null;
+  document.getElementById('attendanceLogbookNote').textContent = 'Attendance saved successfully.';
+  await loadAttendanceLogbook();
 }
 
 function updateTripCalculations() {
@@ -1477,8 +1578,8 @@ function renderAll() {
   
   const adminTab = document.getElementById('tab-admin');
   if (adminTab) adminTab.style.display = CURRENT_ROLE === 'admin' ? 'inline-flex' : 'none';
-  const adminAnalytics = document.getElementById('adminAnalytics');
-  if (adminAnalytics) adminAnalytics.style.display = CURRENT_ROLE === 'admin' ? 'block' : 'none';
+  const adminAnalytics = document.getElementById('adminPerformanceAnalytics');
+  if (adminAnalytics) adminAnalytics.style.display = CURRENT_ROLE === 'admin' ? 'grid' : 'none';
   if (CURRENT_ROLE === 'admin') {
     const dates = analyticsDateDefaults();
     const from = document.getElementById('analyticsFrom');
@@ -1495,6 +1596,7 @@ function renderAll() {
   renderKPIs();
   renderChart();
   renderHistory();
+  loadSelectedRecordIntoForm();
   if (CURRENT_ROLE === 'admin') renderUsers();
   renderReports();
 }
@@ -1571,11 +1673,12 @@ async function initDashboard() {
   if (CURRENT_ROLE === 'admin') await loadUsers();
   renderAll();
   await loadDailyOperations();
+  await loadAttendanceLogbook();
   const dateInput = document.getElementById('f_date');
   if (dateInput && !dateInput.dataset.operationsBound) {
     dateInput.dataset.operationsBound = 'true';
     dateInput.addEventListener('change', async () => {
-      await loadDailyOperations();
+      await Promise.all([loadDailyOperations(), loadAttendanceLogbook()]);
       loadSelectedRecordIntoForm();
     });
   }

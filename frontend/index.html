@@ -172,9 +172,22 @@
                   <select id="attendance_position"><option>Operator</option><option>Manager</option><option>Driver</option><option>Apprentice</option></select>
                 </div>
               </div>
+              <div class="form-grid" style="margin-top:12px;">
+                <div><label for="attendance_clock_in">Logbook Clock In</label><input id="attendance_clock_in" type="time"></div>
+                <div><label for="attendance_clock_out">Logbook Clock Out</label><input id="attendance_clock_out" type="time"></div>
+              </div>
+              <button type="button" class="tool-btn wide" style="margin-top:12px;" onclick="saveAttendanceLogbook()">Save Attendance Logbook Entry</button>
+              <div class="form-note" id="attendanceLogbookNote" role="status" aria-live="polite">Select the work date above. Logbook times can be entered retrospectively.</div>
+              <div class="table-wrap" style="margin-top:12px;">
+                <table>
+                  <thead><tr><th>Employee</th><th>Role</th><th>Clock-in</th><th>Clock-out</th><th>Date</th><th>Status</th><th></th></tr></thead>
+                  <tbody id="attendanceLogbookBody"></tbody>
+                </table>
+              </div>
+              <div class="empty-state" id="attendanceLogbookEmpty" style="display:none;">No attendance logbook entries for this date.</div>
               <div class="attendance-actions">
-                <button type="button" class="tool-btn" onclick="clockAttendance('in')">Clock In</button>
-                <button type="button" class="row-del" onclick="clockAttendance('out')">Clock Out</button>
+                <button type="button" class="tool-btn" onclick="clockAttendance('in')">Clock In Now</button>
+                <button type="button" class="row-del" onclick="clockAttendance('out')">Clock Out Now</button>
               </div>
               <div class="operation-summary" id="attendanceSummary"></div>
               <div class="attendance-list" id="attendanceList"></div>
@@ -182,8 +195,8 @@
           </details>
 
           <div class="operation-summary" id="dailyOperationsSummary"></div>
-          <button class="submit-btn" onclick="saveRecord()">Save today's record</button>
-          <div class="form-note" id="formNote">Saving a date that already exists will update that day's record.</div>
+          <button class="submit-btn" id="recordSaveButton" onclick="saveRecord()">Save today's record</button>
+          <div class="form-note" id="formNote" role="status" aria-live="polite">Saving a date that already exists will update that day's record.</div>
         </div>
 
         <div class="panel">
@@ -207,7 +220,7 @@
         </div>
       </div>
 
-      <div class="table-wrap" style="margin-top:14px;">
+      <div class="table-wrap" id="recordsTableWrap" style="margin-top:14px;">
         <table>
           <thead>
             <tr>
@@ -296,7 +309,7 @@
     <!-- TAB 3: REPORTS & ANALYTICS VIEW -->
     <div id="viewReports" class="tab-view" style="display:none;">
       <div class="section-title"><span>REPORTS &amp; ANALYTICS SUMMARY</span><span class="line"></span></div>
-      <section id="adminAnalytics" class="admin-analytics" style="display:none;">
+      <section class="admin-analytics">
         <div class="panel report-builder">
           <div class="section-title"><span>FLEXIBLE REPORT EXPORT</span><span class="line"></span></div>
           <p class="form-note">Choose a reporting period and the operational data to include. Preview uses records saved in the Kaizema database.</p>
@@ -341,7 +354,7 @@
           <div id="reportError" class="analytics-error" role="status"></div>
           <div id="reportPreview" class="report-preview" style="display:none;"></div>
         </div>
-        <div class="panel analytics-panel">
+        <div class="panel analytics-panel" id="adminPerformanceAnalytics" style="display:none;">
           <div class="analytics-heading">
             <div>
               <div class="section-title" style="margin-bottom:5px;"><span>ADMIN PERFORMANCE ANALYTICS</span><span class="line"></span></div>

@@ -23,8 +23,9 @@ function makeFakeDb(seedUsers = [], seedRecords = []) {
     daily_expenses: [],
     attendance_sessions: [],
     attendance_events: [],
+    attendance_logbook: [],
   };
-  const nextId = { users: tables.users.length, records: tables.records.length, distribution_trips: 0, daily_expenses: 0, attendance_sessions: 0, attendance_events: 0 };
+  const nextId = { users: tables.users.length, records: tables.records.length, distribution_trips: 0, daily_expenses: 0, attendance_sessions: 0, attendance_events: 0, attendance_logbook: 0 };
 
   function tableRows(table) {
     if (table === 'users') return tables.users;
@@ -34,6 +35,7 @@ function makeFakeDb(seedUsers = [], seedRecords = []) {
     if (table === 'daily_expenses') return tables.daily_expenses;
     if (table === 'attendance_sessions') return tables.attendance_sessions;
     if (table === 'attendance_events') return tables.attendance_events;
+    if (table === 'attendance_logbook') return tables.attendance_logbook;
     throw new Error('unknown table ' + table);
   }
 
@@ -134,7 +136,7 @@ function makeFakeDb(seedUsers = [], seedRecords = []) {
           const target = tableRows(table);
           arr.forEach(r => {
             nextId[table] = (nextId[table] || 0) + 1;
-            if (r.id == null) r.id = nextId[table];
+            if (r.id == null) r.id = table === 'attendance_logbook' ? `test-${nextId[table]}` : nextId[table];
             target.push({ ...r });
           });
           return {
@@ -152,15 +154,18 @@ function makeFakeDb(seedUsers = [], seedRecords = []) {
         },
         update(patch) {
           let filters = {};
+          function apply(cols) {
+            const changed = tableRows(table).filter(r => match(r, filters));
+            changed.forEach(r => Object.assign(r, patch));
+            return changed.map(r => project(r, cols || '*'));
+          }
           const builder = {
             eq(col, val) { filters[col] = { eq: val }; return builder; },
             select(cols) {
-              const rows = tableRows(table).filter(r => match(r, filters)).map(r => project(r, cols || '*'));
-              return Promise.resolve({ data: rows, error: null });
+              return Promise.resolve({ data: apply(cols), error: null });
             },
             then(resolve) {
-              tableRows(table).forEach(r => { if (match(r, filters)) Object.assign(r, patch); });
-              return Promise.resolve({ data: null, error: null }).then(resolve);
+              return Promise.resolve({ data: apply('*'), error: null }).then(resolve);
             },
           };
           return builder;
@@ -320,6 +325,26 @@ test('GET /api/admin/reports includes complete records from both selected bounda
       assert.equal(report.sessions[0].working_hours, 8);
       assert.equal(report.from, '2026-12-10');
       assert.equal(report.to, '2026-12-20');
+    });
+  });
+});
+
+test('employees can use existing date-range reports but still cannot access admin analytics', async () => {
+  const fake = makeFakeDb([], [
+    { date: '2026-12-18', produced: 100, sold: 80, issues: 2, revenue: 800 },
+  ]);
+  const employeeToken = await signToken({ id: 2, username: 'Musa', role: 'employee' });
+  const app = require('./index');
+
+  await withFakeClient(fake, async () => {
+    await withServer(app, async port => {
+      const headers = { Authorization: `Bearer ${employeeToken}` };
+      const report = await fetch(`http://127.0.0.1:${port}/api/admin/reports?from=2026-12-18&to=2026-12-18`, { headers });
+      assert.equal(report.status, 200);
+      assert.equal((await report.json()).records.length, 1);
+
+      const analytics = await fetch(`http://127.0.0.1:${port}/api/admin/analytics?from=2026-12-18&to=2026-12-18`, { headers });
+      assert.equal(analytics.status, 403);
     });
   });
 });
@@ -508,6 +533,38 @@ test('POST /api/records computes revenue from cached unit_price', async () => {
       const rec = fake._tables.records[0];
       assert.equal(rec.revenue, 250);
       assert.equal(rec.recorded_by, 1);
+    });
+  });
+});
+
+test('employee can edit an existing daily record without replacing untouched fields', async () => {
+  const record = {
+    date: '2026-08-13', produced: 100, sold: 25, issues: 2, notes: 'Keep this note',
+    revenue: 250, recorded_by: 3,
+  };
+  const fake = makeFakeDb([], [record]);
+  const token = await signToken({ id: 1, username: 'Musa', role: 'employee' });
+  const app = require('./index');
+  await withFakeClient(fake, async () => {
+    await withServer(app, async port => {
+      const read = await fetch(`http://127.0.0.1:${port}/api/records/2026-08-13`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      assert.equal(read.status, 200);
+      assert.equal((await read.json()).notes, 'Keep this note');
+
+      const response = await fetch(`http://127.0.0.1:${port}/api/records/2026-08-13`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ produced: 120 }),
+      });
+      assert.equal(response.status, 200);
+      assert.equal(fake._tables.records.length, 1);
+      assert.equal(fake._tables.records[0].produced, 120);
+      assert.equal(fake._tables.records[0].sold, 25);
+      assert.equal(fake._tables.records[0].issues, 2);
+      assert.equal(fake._tables.records[0].notes, 'Keep this note');
+      assert.equal(fake._tables.records[0].revenue, 250);
     });
   });
 });
@@ -740,6 +797,62 @@ test('attendance clock-in and clock-out create a timed session', async () => {
       assert.equal(clockOut.status, 200);
       assert.equal(fake._tables.attendance_events[1].event_type, 'clock_out');
       assert.notEqual(fake._tables.attendance_sessions[0].clock_out_at, null);
+    });
+  });
+});
+
+test('attendance logbook supports retrospective entry, duplicate prevention, and correction', async () => {
+  const fake = makeFakeDb([{ id: 1, username: 'Musa', role: 'employee' }]);
+  const token = await signToken({ id: 1, username: 'Musa', role: 'employee' });
+  const app = require('./index');
+  await withFakeClient(fake, async () => {
+    await withServer(app, async port => {
+      const headers = { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` };
+      const entry = {
+        work_date: '2026-12-18', employee_name: 'Jane Doe', position: 'Operator',
+        clock_in_time: '08:00', clock_out_time: '16:00',
+      };
+      const created = await fetch(`http://127.0.0.1:${port}/api/operations/attendance-logbook`, {
+        method: 'POST', headers, body: JSON.stringify(entry),
+      });
+      assert.equal(created.status, 201);
+      const createdBody = await created.json();
+      assert.equal(createdBody.data.attendance_status, 'present');
+
+      const duplicate = await fetch(`http://127.0.0.1:${port}/api/operations/attendance-logbook`, {
+        method: 'POST', headers,
+        body: JSON.stringify({ ...entry, employee_name: 'jane doe' }),
+      });
+      assert.equal(duplicate.status, 409);
+
+      const invalid = await fetch(`http://127.0.0.1:${port}/api/operations/attendance-logbook`, {
+        method: 'POST', headers,
+        body: JSON.stringify({ ...entry, clock_out_time: '07:59' }),
+      });
+      assert.equal(invalid.status, 400);
+
+      const secondEntry = await fetch(`http://127.0.0.1:${port}/api/operations/attendance-logbook`, {
+        method: 'POST', headers,
+        body: JSON.stringify({
+          work_date: '2026-12-18', employee_name: 'Charlie', position: 'Manager',
+          clock_in_time: '09:00', clock_out_time: '17:00',
+        }),
+      });
+      assert.equal(secondEntry.status, 201);
+
+      const corrected = await fetch(`http://127.0.0.1:${port}/api/operations/attendance-logbook/${createdBody.data.id}`, {
+        method: 'PUT', headers, body: JSON.stringify({ clock_out_time: '16:30' }),
+      });
+      assert.equal(corrected.status, 200);
+      assert.equal(fake._tables.attendance_logbook.length, 2);
+      assert.equal(fake._tables.attendance_logbook[0].clock_in_time, '08:00');
+      assert.equal(fake._tables.attendance_logbook[0].clock_out_time, '16:30');
+
+      const history = await fetch(`http://127.0.0.1:${port}/api/operations/attendance-logbook/2026-12-18`, {
+        headers,
+      });
+      assert.equal(history.status, 200);
+      assert.equal((await history.json()).length, 2);
     });
   });
 });

@@ -32,6 +32,8 @@ If the browser does not show its install prompt, open the browser menu and selec
 **Apps → Install this site as an app**. The Windows desktop installer is built with
 `npm run build:desktop`.
 
-## Admin analytics
+## Reports and analytics
 
-The Reports & Analytics tab includes an admin-only date-filtered view of employee-recorded sales, trip/driver performance, attendance, and expenses. Historical production records remain unattributed unless their original employee was stored; new and updated records track the user who last saved them.
+The existing date-filtered report builder and print/export tools are available to employees and admins. The separate performance analytics view remains admin-only. Historical production records remain unattributed unless their original employee was stored; new and updated records track the user who last saved them.
+
+Daily records can be edited from the dashboard history; deletion remains admin-only. Worker Attendance includes both the existing live clock controls and a retrospective daily logbook with editable employee entries.
