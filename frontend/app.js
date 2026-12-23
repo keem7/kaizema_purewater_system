@@ -28,6 +28,9 @@ let IMPORT_WORKBOOK = null;
 let IMPORT_PREVIEW_ROWS = null;
 let IMPORT_NOTES_MAPPED = false;
 let IMPORT_PREVIEW_STALE = false;
+let IMPORT_REQUEST_CONTROLLER = null;
+let IMPORT_SAVING = false;
+let IMPORT_SAVE_COMPLETED = false;
 
 // ---------------- session helpers ----------------
 
@@ -62,14 +65,21 @@ function clearSession() {
 async function fetchJson(url, options = {}) {
   const headers = Object.assign({}, options.headers || {});
   const timeoutMs = options.timeoutMs || 10000;
+  const callerSignal = options.signal;
   const fetchOptions = Object.assign({}, options);
   delete fetchOptions.timeoutMs;
+  delete fetchOptions.signal;
   const token = getToken();
   if (token) headers['Authorization'] = `Bearer ${token}`;
   if (options.body && !(options.body instanceof FormData) && !headers['Content-Type']) {
     headers['Content-Type'] = 'application/json';
   }
   const controller = new AbortController();
+  const abortFromCaller = () => controller.abort();
+  if (callerSignal) {
+    if (callerSignal.aborted) controller.abort();
+    else callerSignal.addEventListener('abort', abortFromCaller, { once: true });
+  }
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const response = await fetch(API_BASE + url, Object.assign({}, fetchOptions, { headers, signal: controller.signal }));
@@ -88,7 +98,12 @@ async function fetchJson(url, options = {}) {
     return { ok: true, data, response };
   } catch (error) {
     clearTimeout(timer);
+    if (callerSignal) callerSignal.removeEventListener('abort', abortFromCaller);
+    if (callerSignal && callerSignal.aborted) return { ok: false, cancelled: true, error: 'Request cancelled.' };
     return { ok: false, error: error.name === 'AbortError' ? 'Request timed out — server may not be running.' : (error.message || String(error)) };
+  } finally {
+    clearTimeout(timer);
+    if (callerSignal) callerSignal.removeEventListener('abort', abortFromCaller);
   }
 }
 
@@ -1288,6 +1303,84 @@ const IMPORT_FIELD_LABELS = {
   issues: 'Bundles with issues (required)',
   notes: 'Shift notes (optional)',
 };
+const IMPORT_HEADER_ALIASES = {
+  date: ['manufacturing date', 'manufacture date', 'production date', 'date of production', 'record date', 'work date', 'date', 'day'],
+  produced: ['bundles produced', 'produced bundles', 'quantity produced', 'qty produced', 'production quantity', 'total production', 'units produced', 'made units', 'produced', 'production', 'manufactured', 'output', 'made'],
+  sold: ['bundles sold', 'sold bundles', 'quantity sold', 'qty sold', 'sales quantity', 'units sold', 'sold', 'sales'],
+  issues: ['damaged bundles', 'bundles damaged', 'damaged units', 'defective', 'defects', 'damaged', 'damage', 'issues', 'wastage', 'waste', 'rejected', 'faulty', 'leaking'],
+  notes: ['shift notes', 'remarks', 'comments', 'notes', 'description'],
+};
+
+function normalizeImportHeader(value) {
+  return String(value == null ? '' : value)
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim()
+    .replace(/\s+/g, ' ');
+}
+
+function scoreImportHeader(header, field) {
+  const normalized = normalizeImportHeader(header);
+  if (!normalized) return 0;
+  return Math.max(...IMPORT_HEADER_ALIASES[field].map(alias => {
+    if (field === 'produced' && alias === 'production' && /\b(date|day)\b/.test(normalized)) return 0;
+    if (normalized === alias) return 100 + alias.length / 100;
+    return ` ${normalized} `.includes(` ${alias} `) ? 80 + alias.length / 100 : 0;
+  }));
+}
+
+function mapImportHeaders(headers) {
+  const candidates = Object.keys(IMPORT_FIELD_LABELS).map(field => ({
+    field,
+    matches: headers.map((header, index) => ({ index, score: scoreImportHeader(header, field) }))
+      .filter(match => match.score >= 80)
+      .sort((a, b) => b.score - a.score),
+  })).sort((a, b) => (b.matches[0]?.score || 0) - (a.matches[0]?.score || 0));
+  const mapping = {};
+  const usedColumns = new Set();
+  for (const candidate of candidates) {
+    const first = candidate.matches[0];
+    if (!first) continue;
+    const second = candidate.matches.find(match => match.index !== first.index);
+    if (second && first.score - second.score < 2) continue;
+    const match = candidate.matches.find(item => !usedColumns.has(item.index));
+    if (match) {
+      mapping[candidate.field] = match.index;
+      usedColumns.add(match.index);
+    }
+  }
+  return mapping;
+}
+
+function detectImportLayout(sheet) {
+  if (!sheet || !Array.isArray(sheet.rows)) return null;
+  const maxHeaderRows = Math.min(sheet.rows.length, 30);
+  let best = null;
+  for (let index = 0; index < maxHeaderRows; index++) {
+    const headers = sheet.rows[index] || [];
+    if (!Array.isArray(headers) || !headers.some(value => normalizeImportHeader(value))) continue;
+    const mapping = mapImportHeaders(headers);
+    const requiredMatches = ['date', 'produced', 'sold', 'issues'].filter(field => mapping[field] != null).length;
+    const mappedFields = Object.keys(mapping).length;
+    const dataRows = sheet.rows.slice(index + 1, index + 4)
+      .filter(row => Array.isArray(row) && row.some(value => value != null && String(value).trim() !== '')).length;
+    const score = requiredMatches * 1000 + mappedFields * 100 + dataRows * 10 - index;
+    if (!best || score > best.score) best = { headerRow: index + 1, mapping, score };
+  }
+  return best || { headerRow: 1, mapping: {}, score: 0 };
+}
+
+function detectWorkbookImportLayout(workbook) {
+  let best = null;
+  workbook.sheets.forEach((sheet, sheetIndex) => {
+    const layout = detectImportLayout(sheet);
+    if (!layout) return;
+    if (!best || layout.score > best.score) best = { ...layout, sheetIndex };
+  });
+  return best;
+}
 
 async function loadImportAccess() {
   const response = await fetchJson('/api/imports/access');
@@ -1306,29 +1399,65 @@ function importSheet() {
 }
 
 function clearHistoricalPreview() {
+  if (IMPORT_REQUEST_CONTROLLER && !IMPORT_SAVING) {
+    IMPORT_REQUEST_CONTROLLER.abort();
+    IMPORT_REQUEST_CONTROLLER = null;
+  }
   IMPORT_PREVIEW_ROWS = null;
   IMPORT_PREVIEW_STALE = false;
+  const progress = document.getElementById('historicalImportProgress');
+  const previewButton = document.getElementById('previewHistoricalImport');
+  if (progress) progress.hidden = true;
+  if (previewButton) previewButton.disabled = false;
   const preview = document.getElementById('historicalPreview');
   const confirmButton = document.getElementById('confirmHistoricalImport');
   if (preview) preview.style.display = 'none';
   if (confirmButton) confirmButton.disabled = true;
 }
 
-function renderImportMapping() {
+function cancelHistoricalImport() {
+  if (IMPORT_SAVING) return;
+  if (IMPORT_REQUEST_CONTROLLER) {
+    IMPORT_REQUEST_CONTROLLER.abort();
+    IMPORT_REQUEST_CONTROLLER = null;
+  }
+  IMPORT_WORKBOOK = null;
+  IMPORT_NOTES_MAPPED = false;
+  clearHistoricalPreview();
+  document.getElementById('historicalWorkbook').value = '';
+  document.getElementById('historicalMapping').style.display = 'none';
+  document.getElementById('importMappingFields').innerHTML = '';
+  document.getElementById('importError').textContent = '';
+  document.getElementById('historicalImportProgress').hidden = true;
+  document.getElementById('importStatus').textContent = IMPORT_SAVE_COMPLETED
+    ? 'Previous import cleared. Choose a workbook whenever you are ready.'
+    : 'Import cancelled. Choose a workbook whenever you are ready.';
+  IMPORT_SAVE_COMPLETED = false;
+  const cancelButton = document.getElementById('cancelHistoricalImport');
+  cancelButton.disabled = true;
+  cancelButton.textContent = 'Cancel import';
+}
+
+function renderImportMapping(autoSelectBestSheet = false) {
   if (!IMPORT_WORKBOOK) return;
   clearHistoricalPreview();
+  const sheetSelect = document.getElementById('importSheet');
+  if (autoSelectBestSheet) {
+    const best = detectWorkbookImportLayout(IMPORT_WORKBOOK);
+    if (best) sheetSelect.value = String(best.sheetIndex);
+  }
   const sheet = importSheet();
+  const layout = detectImportLayout(sheet);
   const header = document.getElementById('importHeaderRow');
   const maxHeader = Math.max(1, (sheet && sheet.rows.length) || 1);
   header.max = maxHeader;
-  if (Number(header.value) > maxHeader) header.value = maxHeader;
+  header.value = String(layout ? layout.headerRow : 1);
   const fieldHost = document.getElementById('importMappingFields');
   fieldHost.innerHTML = '';
-  document.getElementById('importStatus').textContent =
-    `Workbook loaded: ${IMPORT_WORKBOOK.filename}. Select the correct header row, then load its columns.`;
+  loadImportColumnMapping(layout ? layout.mapping : {});
 }
 
-function loadImportColumnMapping() {
+function loadImportColumnMapping(suggestedMapping) {
   const sheet = importSheet();
   if (!sheet) return;
   const headerNumber = Number(document.getElementById('importHeaderRow').value);
@@ -1346,17 +1475,26 @@ function loadImportColumnMapping() {
     return;
   }
   document.getElementById('importError').textContent = '';
+  const mapping = suggestedMapping || mapImportHeaders(headers);
   clearHistoricalPreview();
   document.getElementById('importMappingFields').innerHTML = Object.entries(IMPORT_FIELD_LABELS).map(([field, label]) => {
     const options = ['<option value="">Not mapped</option>'].concat(headers.map((heading, index) => {
       const title = String(heading == null || String(heading).trim() === '' ? `Column ${index + 1}` : heading);
-      return `<option value="${index}">${escapeHtml(title)} (column ${index + 1})</option>`;
+      const selected = mapping[field] === index ? ' selected' : '';
+      return `<option value="${index}"${selected}>${escapeHtml(title)} (column ${index + 1})</option>`;
     }));
     return `<div><label for="importMap${field}">${escapeHtml(label)}</label>
       <select id="importMap${field}" onchange="clearHistoricalPreview()">${options.join('')}</select></div>`;
   }).join('');
-  document.getElementById('importStatus').textContent =
-    'Map every required field to the workbook column that contains it. Notes are optional.';
+  const requiredMatches = ['date', 'produced', 'sold', 'issues'].filter(field => mapping[field] != null).length;
+  if (requiredMatches === 4) {
+    document.getElementById('importStatus').textContent =
+      `Automatically matched all required fields in "${sheet.name}". Checking the preview now; review the matches and rows before saving.`;
+    previewHistoricalImport();
+  } else {
+    document.getElementById('importStatus').textContent =
+      `Automatically matched ${requiredMatches} of 4 required fields in "${sheet.name}". Choose the missing or incorrect columns, then preview.`;
+  }
 }
 
 function validImportIsoDate(value) {
@@ -1506,9 +1644,16 @@ function renderImportPreview() {
 }
 
 async function inspectHistoricalWorkbook(file) {
+  if (IMPORT_SAVING) return;
   clearHistoricalPreview();
+  IMPORT_SAVE_COMPLETED = false;
+  IMPORT_WORKBOOK = null;
+  document.getElementById('historicalMapping').style.display = 'none';
   document.getElementById('importError').textContent = '';
   if (!file) return;
+  const cancelButton = document.getElementById('cancelHistoricalImport');
+  cancelButton.textContent = 'Cancel import';
+  cancelButton.disabled = false;
   if (!/\.(xlsx|xls)$/i.test(file.name)) {
     document.getElementById('importError').textContent = 'Choose a workbook with an .xlsx or .xls extension.';
     return;
@@ -1522,15 +1667,19 @@ async function inspectHistoricalWorkbook(file) {
   document.getElementById('importStatus').textContent = 'Uploading and reading workbook worksheets…';
   const form = new FormData();
   form.append('workbook', file);
+  const controller = new AbortController();
+  IMPORT_REQUEST_CONTROLLER = controller;
   const response = await fetchJson('/api/imports/inspect', {
     method: 'POST',
     body: form,
     timeoutMs: 30000,
+    signal: controller.signal,
   });
+  if (IMPORT_REQUEST_CONTROLLER !== controller) return;
+  IMPORT_REQUEST_CONTROLLER = null;
   progress.hidden = true;
+  if (response.cancelled) return;
   if (!response.ok) {
-    IMPORT_WORKBOOK = null;
-    document.getElementById('historicalMapping').style.display = 'none';
     document.getElementById('importError').textContent = response.error || 'Could not read the Excel workbook.';
     return;
   }
@@ -1539,22 +1688,31 @@ async function inspectHistoricalWorkbook(file) {
   sheetSelect.innerHTML = IMPORT_WORKBOOK.sheets.map((sheet, index) =>
     `<option value="${index}">${escapeHtml(sheet.name)}</option>`).join('');
   document.getElementById('historicalMapping').style.display = 'block';
-  document.getElementById('importHeaderRow').value = '1';
-  renderImportMapping();
+  renderImportMapping(true);
 }
 
 async function previewHistoricalImport() {
+  if (IMPORT_SAVING) return;
   const rows = IMPORT_PREVIEW_STALE ? collectEditedImportRows() : buildMappedImportRows();
   if (!rows) return;
   const progress = document.getElementById('historicalImportProgress');
+  const previewButton = document.getElementById('previewHistoricalImport');
+  previewButton.disabled = true;
   progress.hidden = false;
   document.getElementById('importStatus').textContent = `Validating ${rows.length} spreadsheet rows against saved records…`;
+  const controller = new AbortController();
+  IMPORT_REQUEST_CONTROLLER = controller;
   const response = await fetchJson('/api/imports/preview', {
     method: 'POST',
     body: JSON.stringify({ rows, notes_mapped: IMPORT_NOTES_MAPPED }),
     timeoutMs: 30000,
+    signal: controller.signal,
   });
+  if (IMPORT_REQUEST_CONTROLLER !== controller) return;
+  IMPORT_REQUEST_CONTROLLER = null;
+  previewButton.disabled = false;
   progress.hidden = true;
+  if (response.cancelled) return;
   if (!response.ok) {
     document.getElementById('importError').textContent = response.error || 'Could not validate spreadsheet rows.';
     return;
@@ -1567,7 +1725,7 @@ async function previewHistoricalImport() {
 }
 
 async function executeHistoricalImport() {
-  if (!IMPORT_PREVIEW_ROWS || IMPORT_PREVIEW_STALE) return;
+  if (!IMPORT_PREVIEW_ROWS || IMPORT_PREVIEW_STALE || IMPORT_SAVING) return;
   const action = document.getElementById('importDuplicateAction').value;
   const conflicts = IMPORT_PREVIEW_ROWS.filter(row => row.status === 'duplicate_existing').length;
   const ready = IMPORT_PREVIEW_ROWS.filter(row => row.status === 'ready').length;
@@ -1579,9 +1737,17 @@ async function executeHistoricalImport() {
 
   const progress = document.getElementById('historicalImportProgress');
   const button = document.getElementById('confirmHistoricalImport');
+  const cancelButton = document.getElementById('cancelHistoricalImport');
   progress.hidden = false;
   button.disabled = true;
-  document.getElementById('importStatus').textContent = `Importing ${IMPORT_PREVIEW_ROWS.length} reviewed rows. Please wait…`;
+  cancelButton.disabled = true;
+  cancelButton.textContent = 'Saving import…';
+  document.getElementById('historicalWorkbook').disabled = true;
+  document.querySelectorAll('#historicalMapping input, #historicalMapping select, #importDuplicateAction')
+    .forEach(element => { element.disabled = true; });
+  IMPORT_SAVING = true;
+  document.getElementById('importStatus').textContent =
+    `Saving ${IMPORT_PREVIEW_ROWS.length} reviewed rows. Saving cannot be cancelled safely; please wait for the result.`;
   const response = await fetchJson('/api/imports/execute', {
     method: 'POST',
     body: JSON.stringify({
@@ -1599,12 +1765,20 @@ async function executeHistoricalImport() {
     }),
     timeoutMs: 60000,
   });
+  IMPORT_SAVING = false;
+  document.getElementById('historicalWorkbook').disabled = false;
+  document.querySelectorAll('#historicalMapping input, #historicalMapping select, #importDuplicateAction')
+    .forEach(element => { element.disabled = false; });
+  cancelButton.disabled = false;
   progress.hidden = true;
   if (!response.ok) {
+    cancelButton.textContent = 'Cancel / start over';
     button.disabled = false;
     document.getElementById('importError').textContent = response.error || 'The import could not be completed.';
     return;
   }
+  IMPORT_SAVE_COMPLETED = true;
+  cancelButton.textContent = 'Start another import';
   const summary = response.data;
   document.getElementById('importError').textContent = '';
   document.getElementById('importStatus').textContent =

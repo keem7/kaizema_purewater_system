@@ -1,5 +1,5 @@
-const CACHE_NAME = 'kaizema-shell-v7';
-const APP_SHELL = ['/', '/index.html', '/styles.css?v=3.1', '/app.js?v=3.1', '/logo.jpg', '/pwa-192.png', '/pwa-512.png'];
+const CACHE_NAME = 'kaizema-shell-v8';
+const APP_SHELL = ['/', '/index.html', '/styles.css?v=3.2', '/app.js?v=3.2', '/logo.jpg', '/pwa-192.png', '/pwa-512.png'];
 
 self.addEventListener('install', event => {
   event.waitUntil(

@@ -7,7 +7,7 @@
 <meta name="description" content="Kaizema Pure Water production, sales, and daily operations dashboard.">
 <title>Kaizema Pure Water — Production &amp; Sales</title>
 <link rel="manifest" href="/manifest.webmanifest">
-<link rel="stylesheet" href="styles.css?v=3.1">
+<link rel="stylesheet" href="styles.css?v=3.2">
 <link rel="icon" type="image/jpeg" href="logo.jpg">
 <link rel="apple-touch-icon" href="/pwa-192.png">
 </head>
@@ -422,15 +422,20 @@
     <div id="viewImports" class="tab-view" style="display:none;">
       <div class="section-title"><span>HISTORICAL DATA IMPORT</span><span class="line"></span></div>
       <div class="panel report-builder">
-        <p class="form-note">Upload a workbook, choose its worksheet and header row, then map its columns to Kaizema's daily record fields. Existing dates are shown as conflicts and skipped by default.</p>
+        <p class="form-note">Upload a workbook and Kaizema will detect the likely worksheet, header row, and matching columns, then prepare a preview. Review every row before saving; existing dates are skipped by default.</p>
         <div class="form-grid">
           <div class="full">
             <label for="historicalWorkbook">Excel workbook (.xlsx or .xls)</label>
             <input id="historicalWorkbook" type="file" accept=".xlsx,.xls" onchange="inspectHistoricalWorkbook(this.files[0])">
           </div>
+          <div class="full import-cancel-row">
+            <button type="button" class="tool-btn" id="cancelHistoricalImport" onclick="cancelHistoricalImport()" disabled>Cancel import</button>
+            <span class="form-note">You can cancel before saving. Once saving starts, let it finish to avoid a partial import.</span>
+          </div>
         </div>
         <div class="analytics-error" id="importError" role="status" aria-live="polite"></div>
         <div class="form-note" id="importStatus" role="status" aria-live="polite"></div>
+        <progress id="historicalImportProgress" class="historical-import-progress" max="100" aria-label="Import progress" hidden></progress>
         <div id="historicalMapping" style="display:none;">
           <div class="form-grid">
             <div>
@@ -446,7 +451,7 @@
             </div>
           </div>
           <div class="form-grid" id="importMappingFields" style="margin-top:14px;"></div>
-          <button type="button" class="tool-btn wide" onclick="previewHistoricalImport()">Preview and validate rows</button>
+          <button type="button" class="tool-btn wide" id="previewHistoricalImport" onclick="previewHistoricalImport()">Preview and validate rows</button>
         </div>
         <div id="historicalPreview" style="display:none; margin-top:18px;">
           <div class="table-header-bar" style="margin-top:0;">
@@ -468,7 +473,6 @@
           <div class="attendance-actions">
             <button type="button" class="submit-btn" id="confirmHistoricalImport" onclick="executeHistoricalImport()" disabled>Confirm import</button>
           </div>
-          <progress id="historicalImportProgress" class="historical-import-progress" max="100" hidden></progress>
         </div>
       </div>
       <div class="panel" id="importHistoryPanel" style="display:none;">
@@ -511,6 +515,6 @@
   </div>
 </div>
 
-<script src="app.js?v=3.1"></script>
+<script src="app.js?v=3.2"></script>
 </body>
 </html>
