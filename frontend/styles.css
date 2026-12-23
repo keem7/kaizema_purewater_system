@@ -269,8 +269,6 @@ input[type="date"]::-webkit-calendar-picker-indicator:hover{opacity:1;}
 .attendance-timeline{margin-top:8px; border-left:1px solid var(--teal-deep); padding-left:12px;}
 .attendance-event{position:relative; padding:4px 0; color:var(--muted); font-size:0.76rem;}
 .attendance-event::before{content:''; position:absolute; left:-16px; top:10px; width:7px; height:7px; border-radius:50%; background:var(--cyan);}
-.user-import-permission{display:flex; align-items:center; gap:8px; color:var(--muted); font-size:0.78rem;}
-.user-import-permission input{accent-color:var(--cyan);}
 .historical-import-progress{width:100%; height:12px; accent-color:var(--cyan);}
 .import-cancel-row{display:flex; align-items:center; gap:12px; flex-wrap:wrap;}
 .import-cancel-row .form-note{margin:0;}

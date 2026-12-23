@@ -2042,10 +2042,6 @@ function renderUsers() {
     const safeUsername = escapeHtml(user.username);
     const safeRole = escapeHtml(user.role);
     const isSelf = user.id === CURRENT_USER_ID;
-    const importPermission = user.role === 'employee'
-      ? `<label class="user-import-permission"><input type="checkbox" ${user.can_import_historical ? 'checked' : ''}
-          onchange="setHistoricalImportPermission('${escapeHtml(user.id)}', this)"> Allow historical imports</label>`
-      : '<div class="form-note">Admins always have historical import access.</div>';
     return `
     <div class="panel" style="padding:16px;">
       <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
@@ -2058,7 +2054,6 @@ function renderUsers() {
           ${isSelf ? '' : `<button class="row-del danger" data-action="delete-user" data-id="${user.id}" data-username="${safeUsername}">Delete</button>`}
         </div>
       </div>
-      <div style="margin-top:12px;">${importPermission}</div>
     </div>
   `;
   }).join('');
@@ -2076,13 +2071,11 @@ async function createUser() {
       username,
       password,
       role,
-      can_import_historical: role === 'employee' && document.getElementById('newUserImportPermission').checked,
     }),
   });
   if (!response.ok) { alert(response.error || 'Could not create user'); return; }
   document.getElementById('newUserName').value = '';
   document.getElementById('newUserPassword').value = '';
-  document.getElementById('newUserImportPermission').checked = false;
   await loadUsers();
   renderUsers();
 }
@@ -2123,35 +2116,6 @@ async function deleteUser(id) {
 async function loadUsers() {
   const response = await fetchJson('/api/users');
   USERS = response.ok ? (response.data || []) : [];
-}
-
-function updateNewUserImportPermissionVisibility() {
-  const employee = document.getElementById('newUserRole').value === 'employee';
-  document.getElementById('newUserImportPermissionWrap').style.display = employee ? '' : 'none';
-  if (!employee) document.getElementById('newUserImportPermission').checked = false;
-}
-
-async function setHistoricalImportPermission(id, checkbox) {
-  const target = USERS.find(user => String(user.id) === String(id));
-  if (!target) {
-    checkbox.checked = false;
-    alert('Could not find the selected user.');
-    return;
-  }
-  const previous = Boolean(target.can_import_historical);
-  checkbox.disabled = true;
-  const response = await fetchJson(`/api/users/${encodeURIComponent(id)}`, {
-    method: 'PUT',
-    body: JSON.stringify({ can_import_historical: checkbox.checked }),
-  });
-  checkbox.disabled = false;
-  if (!response.ok) {
-    checkbox.checked = previous;
-    alert(response.error || 'Could not update historical import permission');
-    return;
-  }
-  target.can_import_historical = checkbox.checked;
-  if (String(id) === String(CURRENT_USER_ID)) await loadImportAccess();
 }
 
 // ---------------- delegated handlers ----------------

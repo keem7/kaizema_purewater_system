@@ -48,7 +48,7 @@ function resolveImportUser(req, res, next) {
   const client = getClient(res);
   if (!client) return;
   client.from('users')
-    .select('id, role, can_import_historical')
+    .select('id, role')
     .eq('id', req.user.id)
     .maybeSingle()
     .then(({ data, error }) => {
@@ -66,8 +66,8 @@ function resolveImportUser(req, res, next) {
 function requireImportAccess(req, res, next) {
   resolveImportUser(req, res, () => {
     const user = req.importUser;
-    if (user.role !== 'admin' && !(user.role === 'employee' && user.can_import_historical)) {
-      return res.status(403).json({ error: 'Historical import access has not been granted by an admin' });
+    if (!['admin', 'employee'].includes(user.role)) {
+      return res.status(403).json({ error: 'Historical import is not available for this account role' });
     }
     next();
   });
@@ -159,7 +159,7 @@ async function classifyRows(client, rows, notesMapped) {
 router.get('/imports/access', requireAuth, resolveImportUser, (req, res) => {
   const user = req.importUser;
   res.json({
-    allowed: user.role === 'admin' || (user.role === 'employee' && user.can_import_historical === true),
+    allowed: ['admin', 'employee'].includes(user.role),
     is_admin: user.role === 'admin',
   });
 });

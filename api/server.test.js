@@ -597,9 +597,9 @@ test('employee can edit an existing daily record without replacing untouched fie
 
 test('historical Excel import maps dates, protects duplicates, and records import history', async () => {
   const fake = makeFakeDb([
-    { id: 1, username: 'CEO', role: 'admin', can_import_historical: false },
-    { id: 2, username: 'Manager', role: 'employee', can_import_historical: true },
-    { id: 3, username: 'Employee', role: 'employee', can_import_historical: false },
+    { id: 1, username: 'CEO', role: 'admin' },
+    { id: 2, username: 'Manager', role: 'employee' },
+    { id: 3, username: 'Employee', role: 'employee' },
   ], [{
     date: '2026-12-18', produced: 50, sold: 40, issues: '1', notes: 'December stays unchanged', revenue: 400,
   }]);
@@ -614,17 +614,17 @@ test('historical Excel import maps dates, protects duplicates, and records impor
       const access = await fetch(`http://127.0.0.1:${port}/api/imports/access`, { headers: managerHeaders });
       assert.deepEqual(await access.json(), { allowed: true, is_admin: false });
 
-      const deniedAccess = await fetch(`http://127.0.0.1:${port}/api/imports/access`, {
+      const employeeAccess = await fetch(`http://127.0.0.1:${port}/api/imports/access`, {
         headers: { Authorization: `Bearer ${employeeToken}` },
       });
-      assert.deepEqual(await deniedAccess.json(), { allowed: false, is_admin: false });
+      assert.deepEqual(await employeeAccess.json(), { allowed: true, is_admin: false });
 
-      const deniedInspect = await fetch(`http://127.0.0.1:${port}/api/imports/inspect`, {
+      const employeeInspect = await fetch(`http://127.0.0.1:${port}/api/imports/inspect`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${employeeToken}` },
         body: workbookForm(makeWorkbookBuffer('xlsx'), 'historical-report.xlsx'),
       });
-      assert.equal(deniedInspect.status, 403);
+      assert.equal(employeeInspect.status, 200);
 
       const xlsxInspect = await fetch(`http://127.0.0.1:${port}/api/imports/inspect`, {
         method: 'POST',
@@ -719,11 +719,25 @@ test('historical Excel import maps dates, protects duplicates, and records impor
       assert.equal(juneRecord.sold, 70);
       assert.equal(juneRecord.notes, 'June entry');
 
+      const employeeImport = await fetch(`http://127.0.0.1:${port}/api/imports/execute`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${employeeToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          filename: 'employee-history.xlsx',
+          rows: [{ row_number: 2, date: '2026-07-21', produced: 70, sold: 60, issues: 1 }],
+          notes_mapped: false,
+          duplicate_action: 'skip',
+        }),
+      });
+      assert.equal(employeeImport.status, 200);
+      assert.equal((await employeeImport.json()).records_imported, 1);
+      assert.equal(fake._tables.records.find(record => record.date === '2026-07-21').sold, 60);
+
       const history = await fetch(`http://127.0.0.1:${port}/api/imports/history`, {
         headers: { Authorization: `Bearer ${adminToken}` },
       });
       assert.equal(history.status, 200);
-      assert.equal((await history.json()).length, 3);
+      assert.equal((await history.json()).length, 4);
       const managerHistory = await fetch(`http://127.0.0.1:${port}/api/imports/history`, {
         headers: managerHeaders,
       });

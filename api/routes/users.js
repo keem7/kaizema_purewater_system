@@ -11,7 +11,7 @@ const router = express.Router();
 const BCRYPT_COST = 10;
 const SAFE_ROLES = new Set(['employee', 'admin']);
 const MIN_PASSWORD_LENGTH = 8;
-const PUBLIC_COLS = 'id, username, role, can_import_historical, password_algo, created_at';
+const PUBLIC_COLS = 'id, username, role, password_algo, created_at';
 
 router.get('/users', requireAuth, requireAdmin, async (req, res) => {
   const client = getServiceClient();
@@ -27,16 +27,12 @@ router.get('/users', requireAuth, requireAdmin, async (req, res) => {
 router.post('/users', requireAuth, requireAdmin, async (req, res) => {
   const client = getServiceClient();
   if (!client) return res.status(500).json({ error: 'Supabase credentials not configured' });
-  const { username, password, role, can_import_historical } = req.body || {};
+  const { username, password, role } = req.body || {};
   if (!username || !password || !role) return res.status(400).json({ error: 'Incomplete user data' });
   if (!SAFE_ROLES.has(role)) return res.status(400).json({ error: 'role must be employee or admin' });
   if (String(password).length < MIN_PASSWORD_LENGTH) {
     return res.status(400).json({ error: `Password must be at least ${MIN_PASSWORD_LENGTH} characters` });
   }
-  if (can_import_historical != null && typeof can_import_historical !== 'boolean') {
-    return res.status(400).json({ error: 'can_import_historical must be true or false' });
-  }
-
   const trimmed = String(username).trim();
   const { data: existing } = await client
     .from('users')
@@ -51,7 +47,6 @@ router.post('/users', requireAuth, requireAdmin, async (req, res) => {
     .insert([{
       username: trimmed,
       role,
-      can_import_historical: role === 'employee' && can_import_historical === true,
       password_hash: hash,
       password_algo: 'bcrypt',
     }])
@@ -63,11 +58,8 @@ router.post('/users', requireAuth, requireAdmin, async (req, res) => {
 router.put('/users/:id', requireAuth, requireAdmin, async (req, res) => {
   const client = getServiceClient();
   if (!client) return res.status(500).json({ error: 'Supabase credentials not configured' });
-  const { username, role, password, can_import_historical } = req.body || {};
+  const { username, role, password } = req.body || {};
   if (role && !SAFE_ROLES.has(role)) return res.status(400).json({ error: 'role must be employee or admin' });
-  if (can_import_historical != null && typeof can_import_historical !== 'boolean') {
-    return res.status(400).json({ error: 'can_import_historical must be true or false' });
-  }
   if (password != null && String(password).length < MIN_PASSWORD_LENGTH) {
     return res.status(400).json({ error: `Password must be at least ${MIN_PASSWORD_LENGTH} characters` });
   }
@@ -75,7 +67,6 @@ router.put('/users/:id', requireAuth, requireAdmin, async (req, res) => {
   const update = {};
   if (username != null) update.username = String(username).trim();
   if (role != null) update.role = role;
-  if (can_import_historical != null) update.can_import_historical = can_import_historical;
   if (password != null) {
     update.password_hash = await bcrypt.hash(String(password), BCRYPT_COST);
     update.password_algo = 'bcrypt';

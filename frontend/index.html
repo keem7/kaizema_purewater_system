@@ -7,7 +7,7 @@
 <meta name="description" content="Kaizema Pure Water production, sales, and daily operations dashboard.">
 <title>Kaizema Pure Water — Production &amp; Sales</title>
 <link rel="manifest" href="/manifest.webmanifest">
-<link rel="stylesheet" href="styles.css?v=3.2">
+<link rel="stylesheet" href="styles.css?v=3.3">
 <link rel="icon" type="image/jpeg" href="logo.jpg">
 <link rel="apple-touch-icon" href="/pwa-192.png">
 </head>
@@ -290,14 +290,10 @@
             </div>
             <div>
               <label for="newUserRole">Role</label>
-              <select id="newUserRole" onchange="updateNewUserImportPermissionVisibility()">
+              <select id="newUserRole">
                 <option value="employee">Employee</option>
                 <option value="admin">Admin</option>
               </select>
-            </div>
-            <div id="newUserImportPermissionWrap">
-              <label for="newUserImportPermission">Historical import access</label>
-              <label class="report-category"><input id="newUserImportPermission" type="checkbox"> Authorize this manager</label>
             </div>
             <div>
               <label class="btn-label">&nbsp;</label>
@@ -515,6 +511,6 @@
   </div>
 </div>
 
-<script src="app.js?v=3.2"></script>
+<script src="app.js?v=3.3"></script>
 </body>
 </html>
