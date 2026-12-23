@@ -269,6 +269,14 @@ input[type="date"]::-webkit-calendar-picker-indicator:hover{opacity:1;}
 .attendance-timeline{margin-top:8px; border-left:1px solid var(--teal-deep); padding-left:12px;}
 .attendance-event{position:relative; padding:4px 0; color:var(--muted); font-size:0.76rem;}
 .attendance-event::before{content:''; position:absolute; left:-16px; top:10px; width:7px; height:7px; border-radius:50%; background:var(--cyan);}
+.user-import-permission{display:flex; align-items:center; gap:8px; color:var(--muted); font-size:0.78rem;}
+.user-import-permission input{accent-color:var(--cyan);}
+.historical-import-progress{width:100%; height:12px; accent-color:var(--cyan);}
+.import-preview-table{min-width:1180px;}
+.import-preview-table input{min-height:36px; width:130px; padding:6px 8px; border:1px solid var(--line); border-radius:7px; background:var(--ink); color:var(--text); font:inherit;}
+.import-preview-table td:nth-child(6) input{width:220px;}
+.import-row-conflict{background:rgba(242,184,75,0.07);}
+.import-row-attention{background:rgba(255,107,107,0.07);}
 
 /* ---------- DEDICATED ADMIN VIEW ---------- */
 .admin-grid{display:grid; grid-template-columns:1fr 1fr; gap:20px; margin-bottom:28px;}

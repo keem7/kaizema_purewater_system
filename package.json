@@ -10,12 +10,14 @@
     "test": "node --test api/server.test.js"
   },
   "dependencies": {
+    "@e965/xlsx": "^0.20.3",
     "@supabase/supabase-js": "^2.112.2",
     "@tauri-apps/api": "^2.11.1",
     "bcryptjs": "^2.4.3",
     "dotenv": "^16.4.0",
     "express": "^4.19.2",
-    "jose": "^5.9.6"
+    "jose": "^5.9.6",
+    "multer": "^2.5.0"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.11.4"

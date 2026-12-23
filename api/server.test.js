@@ -6,6 +6,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const bcrypt = require('bcryptjs');
+const XLSX = require('@e965/xlsx');
 
 process.env.JWT_SECRET = 'test-secret-do-not-use-32-chars-long-xx';
 
@@ -24,8 +25,9 @@ function makeFakeDb(seedUsers = [], seedRecords = []) {
     attendance_sessions: [],
     attendance_events: [],
     attendance_logbook: [],
+    record_imports: [],
   };
-  const nextId = { users: tables.users.length, records: tables.records.length, distribution_trips: 0, daily_expenses: 0, attendance_sessions: 0, attendance_events: 0, attendance_logbook: 0 };
+  const nextId = { users: tables.users.length, records: tables.records.length, distribution_trips: 0, daily_expenses: 0, attendance_sessions: 0, attendance_events: 0, attendance_logbook: 0, record_imports: 0 };
 
   function tableRows(table) {
     if (table === 'users') return tables.users;
@@ -36,6 +38,7 @@ function makeFakeDb(seedUsers = [], seedRecords = []) {
     if (table === 'attendance_sessions') return tables.attendance_sessions;
     if (table === 'attendance_events') return tables.attendance_events;
     if (table === 'attendance_logbook') return tables.attendance_logbook;
+    if (table === 'record_imports') return tables.record_imports;
     throw new Error('unknown table ' + table);
   }
 
@@ -136,7 +139,11 @@ function makeFakeDb(seedUsers = [], seedRecords = []) {
           const target = tableRows(table);
           arr.forEach(r => {
             nextId[table] = (nextId[table] || 0) + 1;
-            if (r.id == null) r.id = table === 'attendance_logbook' ? `test-${nextId[table]}` : nextId[table];
+            if (r.id == null) {
+              r.id = ['attendance_logbook', 'record_imports'].includes(table)
+                ? `test-${table}-${nextId[table]}`
+                : nextId[table];
+            }
             target.push({ ...r });
           });
           return {
@@ -217,6 +224,25 @@ async function withServer(app, fn) {
   const server = await listen(app);
   const port = server.address().port;
   try { return await fn(port); } finally { await new Promise(r => server.close(r)); }
+}
+
+function makeWorkbookBuffer(bookType) {
+  const workbook = XLSX.utils.book_new();
+  const sheet = XLSX.utils.aoa_to_sheet([
+    ['Production Day', 'Made Units', 'Sold Units', 'Damaged Units', 'Shift Remarks'],
+    [new Date(Date.UTC(2026, 5, 15)), 100, 80, 2, 'June entry'],
+    [new Date(Date.UTC(2026, 6, 20)), 90, 65, 1, 'July entry'],
+  ]);
+  sheet.A2.z = 'dd/mm/yyyy';
+  sheet.A3.z = 'dd/mm/yyyy';
+  XLSX.utils.book_append_sheet(workbook, sheet, 'Past Production');
+  return XLSX.write(workbook, { type: 'buffer', bookType });
+}
+
+function workbookForm(buffer, filename) {
+  const form = new FormData();
+  form.append('workbook', new Blob([buffer]), filename);
+  return form;
 }
 
 // ----------------------------- tests -----------------------------
@@ -565,6 +591,143 @@ test('employee can edit an existing daily record without replacing untouched fie
       assert.equal(fake._tables.records[0].issues, 2);
       assert.equal(fake._tables.records[0].notes, 'Keep this note');
       assert.equal(fake._tables.records[0].revenue, 250);
+    });
+  });
+});
+
+test('historical Excel import maps dates, protects duplicates, and records import history', async () => {
+  const fake = makeFakeDb([
+    { id: 1, username: 'CEO', role: 'admin', can_import_historical: false },
+    { id: 2, username: 'Manager', role: 'employee', can_import_historical: true },
+    { id: 3, username: 'Employee', role: 'employee', can_import_historical: false },
+  ], [{
+    date: '2026-12-18', produced: 50, sold: 40, issues: '1', notes: 'December stays unchanged', revenue: 400,
+  }]);
+  const adminToken = await signToken({ id: 1, username: 'CEO', role: 'admin' });
+  const managerToken = await signToken({ id: 2, username: 'Manager', role: 'employee' });
+  const employeeToken = await signToken({ id: 3, username: 'Employee', role: 'employee' });
+  const app = require('./index');
+
+  await withFakeClient(fake, async () => {
+    await withServer(app, async port => {
+      const managerHeaders = { Authorization: `Bearer ${managerToken}` };
+      const access = await fetch(`http://127.0.0.1:${port}/api/imports/access`, { headers: managerHeaders });
+      assert.deepEqual(await access.json(), { allowed: true, is_admin: false });
+
+      const deniedAccess = await fetch(`http://127.0.0.1:${port}/api/imports/access`, {
+        headers: { Authorization: `Bearer ${employeeToken}` },
+      });
+      assert.deepEqual(await deniedAccess.json(), { allowed: false, is_admin: false });
+
+      const deniedInspect = await fetch(`http://127.0.0.1:${port}/api/imports/inspect`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${employeeToken}` },
+        body: workbookForm(makeWorkbookBuffer('xlsx'), 'historical-report.xlsx'),
+      });
+      assert.equal(deniedInspect.status, 403);
+
+      const xlsxInspect = await fetch(`http://127.0.0.1:${port}/api/imports/inspect`, {
+        method: 'POST',
+        headers: managerHeaders,
+        body: workbookForm(makeWorkbookBuffer('xlsx'), 'historical-report.xlsx'),
+      });
+      assert.equal(xlsxInspect.status, 200);
+      const workbook = await xlsxInspect.json();
+      assert.deepEqual(workbook.sheets[0].rows[0], [
+        'Production Day', 'Made Units', 'Sold Units', 'Damaged Units', 'Shift Remarks',
+      ]);
+      assert.equal(workbook.sheets[0].rows[1][0], '2026-06-15T00:00:00.000Z');
+      assert.equal(workbook.sheets[0].rows[2][0], '2026-07-20T00:00:00.000Z');
+
+      const xlsInspect = await fetch(`http://127.0.0.1:${port}/api/imports/inspect`, {
+        method: 'POST',
+        headers: managerHeaders,
+        body: workbookForm(makeWorkbookBuffer('biff8'), 'historical-report.xls'),
+      });
+      assert.equal(xlsInspect.status, 200);
+
+      const rows = [
+        { row_number: 2, date: '2026-06-15', produced: 100, sold: 80, issues: 2, notes: 'June entry' },
+        { row_number: 3, date: '2026-07-20', produced: 90, sold: 65, issues: 1, notes: 'July entry' },
+        { row_number: 4, date: '2026-12-18', produced: 10, sold: 5, issues: 0, notes: 'Conflict' },
+        { row_number: 5, date: '2026-06-16', produced: 'bad', sold: 2, issues: 0 },
+        { row_number: 6, date: '2026-06-17', produced: 2, sold: 1, issues: 0 },
+        { row_number: 7, date: '2026-06-17', produced: 3, sold: 2, issues: 0 },
+      ];
+      const preview = await fetch(`http://127.0.0.1:${port}/api/imports/preview`, {
+        method: 'POST',
+        headers: { ...managerHeaders, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ rows, notes_mapped: true }),
+      });
+      assert.equal(preview.status, 200);
+      const previewRows = (await preview.json()).rows;
+      assert.deepEqual(previewRows.map(row => row.status), [
+        'ready', 'ready', 'duplicate_existing', 'needs_attention', 'needs_attention', 'needs_attention',
+      ]);
+
+      const replaceForbidden = await fetch(`http://127.0.0.1:${port}/api/imports/execute`, {
+        method: 'POST',
+        headers: { ...managerHeaders, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          filename: 'historical-report.xlsx', rows: [rows[0]], notes_mapped: true, duplicate_action: 'replace',
+        }),
+      });
+      assert.equal(replaceForbidden.status, 403);
+
+      const imported = await fetch(`http://127.0.0.1:${port}/api/imports/execute`, {
+        method: 'POST',
+        headers: { ...managerHeaders, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          filename: 'historical-report.xlsx', rows, notes_mapped: true, duplicate_action: 'skip',
+        }),
+      });
+      assert.equal(imported.status, 200);
+      const importSummary = await imported.json();
+      assert.equal(importSummary.records_imported, 2);
+      assert.equal(importSummary.records_skipped, 1);
+      assert.equal(importSummary.records_attention, 3);
+      assert.equal(fake._tables.records.length, 3);
+      assert.equal(fake._tables.records.find(record => record.date === '2026-06-15').date, '2026-06-15');
+      assert.equal(fake._tables.records.find(record => record.date === '2026-07-20').date, '2026-07-20');
+      assert.equal(fake._tables.records.find(record => record.date === '2026-12-18').notes, 'December stays unchanged');
+
+      const retry = await fetch(`http://127.0.0.1:${port}/api/imports/execute`, {
+        method: 'POST',
+        headers: { ...managerHeaders, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          filename: 'historical-report.xlsx', rows, notes_mapped: true, duplicate_action: 'skip',
+        }),
+      });
+      assert.equal(retry.status, 200);
+      assert.equal((await retry.json()).records_imported, 0);
+      assert.equal(fake._tables.records.length, 3);
+
+      const adminReplace = await fetch(`http://127.0.0.1:${port}/api/imports/execute`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          filename: 'historical-report.xlsx',
+          rows: [{ row_number: 2, date: '2026-06-15', produced: 100, sold: 70, issues: 2 }],
+          notes_mapped: false,
+          duplicate_action: 'replace',
+        }),
+      });
+      assert.equal(adminReplace.status, 200);
+      const replaced = await adminReplace.json();
+      assert.equal(replaced.records_replaced, 1);
+      const juneRecord = fake._tables.records.find(record => record.date === '2026-06-15');
+      assert.equal(juneRecord.sold, 70);
+      assert.equal(juneRecord.notes, 'June entry');
+
+      const history = await fetch(`http://127.0.0.1:${port}/api/imports/history`, {
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      assert.equal(history.status, 200);
+      assert.equal((await history.json()).length, 3);
+      const managerHistory = await fetch(`http://127.0.0.1:${port}/api/imports/history`, {
+        headers: managerHeaders,
+      });
+      assert.equal(managerHistory.status, 403);
     });
   });
 });

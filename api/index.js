@@ -13,7 +13,7 @@ const { refreshFromDb } = require('./middleware/settings');
 const app = express();
 
 // --- middleware ---
-app.use(express.json());
+app.use(express.json({ limit: '3mb' }));
 app.use((req, res, next) => {
   res.header('Access-Control-Allow-Origin', '*');
   res.header('Access-Control-Allow-Methods', 'GET,POST,PUT,DELETE,OPTIONS');
@@ -34,6 +34,7 @@ app.get('/health', (req, res) => {
 // --- routes ---
 app.use('/api', require('./routes/auth'));
 app.use('/api', require('./routes/users'));
+app.use('/api', require('./routes/imports'));
 app.use('/api', require('./routes/records'));
 app.use('/api', require('./routes/settings'));
 app.use('/api', require('./routes/operations'));

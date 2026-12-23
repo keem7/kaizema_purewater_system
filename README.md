@@ -37,3 +37,9 @@ If the browser does not show its install prompt, open the browser menu and selec
 The existing date-filtered report builder and print/export tools are available to employees and admins. The separate performance analytics view remains admin-only. Historical production records remain unattributed unless their original employee was stored; new and updated records track the user who last saved them.
 
 Daily records can be edited from the dashboard history; deletion remains admin-only. Worker Attendance includes both the existing live clock controls and a retrospective daily logbook with editable employee entries.
+
+## Historical workbook imports
+
+Admins and managers explicitly authorized by an admin can import `.xlsx` and `.xls` workbooks up to 4 MB from the **Historical Data Import** tab. Select the worksheet and header row, map the date and required production columns, then review and correct the validated preview before confirming. Imported dates are retained as manufacturing dates and saved to the existing daily records table, so they appear in the existing dashboard and date-range reports.
+
+Dates already in the system or repeated in the workbook are flagged; imports skip existing records by default. Only admins can explicitly choose to replace an existing record. Admins can grant or revoke a manager's import permission from the user controls and review the import history from the import tab.

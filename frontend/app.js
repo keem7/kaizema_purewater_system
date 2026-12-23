@@ -23,6 +23,11 @@ let REPORT_PREVIEW_CATEGORIES = [];
 let RECORD_EDIT_DATE = null;
 let ATTENDANCE_LOGBOOK = [];
 let ATTENDANCE_LOGBOOK_EDIT_ID = null;
+let CAN_IMPORT_HISTORICAL = false;
+let IMPORT_WORKBOOK = null;
+let IMPORT_PREVIEW_ROWS = null;
+let IMPORT_NOTES_MAPPED = false;
+let IMPORT_PREVIEW_STALE = false;
 
 // ---------------- session helpers ----------------
 
@@ -44,6 +49,11 @@ function clearSession() {
   CURRENT_ROLE = 'employee';
   CURRENT_USER = '';
   CURRENT_USER_ID = null;
+  CAN_IMPORT_HISTORICAL = false;
+  IMPORT_WORKBOOK = null;
+  IMPORT_PREVIEW_ROWS = null;
+  IMPORT_NOTES_MAPPED = false;
+  IMPORT_PREVIEW_STALE = false;
   UNIT_PRICE = 10;
   CURRENT_TAB = 'dashboard';
   ACTIVE_FILTER = 'all';
@@ -51,13 +61,18 @@ function clearSession() {
 
 async function fetchJson(url, options = {}) {
   const headers = Object.assign({}, options.headers || {});
+  const timeoutMs = options.timeoutMs || 10000;
+  const fetchOptions = Object.assign({}, options);
+  delete fetchOptions.timeoutMs;
   const token = getToken();
   if (token) headers['Authorization'] = `Bearer ${token}`;
-  if (options.body && !headers['Content-Type']) headers['Content-Type'] = 'application/json';
+  if (options.body && !(options.body instanceof FormData) && !headers['Content-Type']) {
+    headers['Content-Type'] = 'application/json';
+  }
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 10000);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await fetch(API_BASE + url, Object.assign({}, options, { headers, signal: controller.signal }));
+    const response = await fetch(API_BASE + url, Object.assign({}, fetchOptions, { headers, signal: controller.signal }));
     clearTimeout(timer);
     const ct = response.headers.get('content-type') || '';
     const data = ct.includes('application/json') ? await response.json() : await response.text();
@@ -164,6 +179,7 @@ async function tryRehydrate() {
 
 function switchTab(tabName) {
   if (tabName === 'admin' && CURRENT_ROLE !== 'admin') return;
+  if (tabName === 'imports' && !CAN_IMPORT_HISTORICAL) return;
   CURRENT_TAB = tabName;
   document.querySelectorAll('.tab-view').forEach(el => { el.style.display = 'none'; });
   document.querySelectorAll('.nav-tab').forEach(el => { el.classList.remove('active'); });
@@ -177,6 +193,10 @@ function switchTab(tabName) {
     document.getElementById('tab-reports').classList.add('active');
     renderReports();
     if (CURRENT_ROLE === 'admin') loadAdminAnalytics();
+  } else if (tabName === 'imports') {
+    document.getElementById('viewImports').style.display = 'block';
+    document.getElementById('tab-imports').classList.add('active');
+    if (CURRENT_ROLE === 'admin') loadImportHistory();
   } else {
     document.getElementById('viewDashboard').style.display = 'block';
     document.getElementById('tab-dashboard').classList.add('active');
@@ -1259,6 +1279,372 @@ async function saveAttendanceLogbook() {
   await loadAttendanceLogbook();
 }
 
+// ---------------- historical workbook imports ----------------
+
+const IMPORT_FIELD_LABELS = {
+  date: 'Manufacturing date (required)',
+  produced: 'Bundles produced (required)',
+  sold: 'Bundles sold (required)',
+  issues: 'Bundles with issues (required)',
+  notes: 'Shift notes (optional)',
+};
+
+async function loadImportAccess() {
+  const response = await fetchJson('/api/imports/access');
+  CAN_IMPORT_HISTORICAL = Boolean(response.ok && response.data && response.data.allowed);
+  const tab = document.getElementById('tab-imports');
+  if (tab) tab.style.display = CAN_IMPORT_HISTORICAL ? 'inline-flex' : 'none';
+  const historyPanel = document.getElementById('importHistoryPanel');
+  if (historyPanel) historyPanel.style.display = CURRENT_ROLE === 'admin' ? 'block' : 'none';
+}
+
+function importSheet() {
+  if (!IMPORT_WORKBOOK) return null;
+  const select = document.getElementById('importSheet');
+  const index = select ? Number(select.value) : 0;
+  return IMPORT_WORKBOOK.sheets[index] || null;
+}
+
+function clearHistoricalPreview() {
+  IMPORT_PREVIEW_ROWS = null;
+  IMPORT_PREVIEW_STALE = false;
+  const preview = document.getElementById('historicalPreview');
+  const confirmButton = document.getElementById('confirmHistoricalImport');
+  if (preview) preview.style.display = 'none';
+  if (confirmButton) confirmButton.disabled = true;
+}
+
+function renderImportMapping() {
+  if (!IMPORT_WORKBOOK) return;
+  clearHistoricalPreview();
+  const sheet = importSheet();
+  const header = document.getElementById('importHeaderRow');
+  const maxHeader = Math.max(1, (sheet && sheet.rows.length) || 1);
+  header.max = maxHeader;
+  if (Number(header.value) > maxHeader) header.value = maxHeader;
+  const fieldHost = document.getElementById('importMappingFields');
+  fieldHost.innerHTML = '';
+  document.getElementById('importStatus').textContent =
+    `Workbook loaded: ${IMPORT_WORKBOOK.filename}. Select the correct header row, then load its columns.`;
+}
+
+function loadImportColumnMapping() {
+  const sheet = importSheet();
+  if (!sheet) return;
+  const headerNumber = Number(document.getElementById('importHeaderRow').value);
+  if (!Number.isInteger(headerNumber) || headerNumber < 1 || headerNumber > sheet.rows.length) {
+    document.getElementById('importError').textContent = 'Choose a header row within the selected worksheet.';
+    return;
+  }
+  const headers = sheet.rows[headerNumber - 1] || [];
+  if (!headers.length) {
+    document.getElementById('importError').textContent = 'The selected header row has no columns.';
+    return;
+  }
+  if (headers.length > 100) {
+    document.getElementById('importError').textContent = 'The selected worksheet has too many columns.';
+    return;
+  }
+  document.getElementById('importError').textContent = '';
+  clearHistoricalPreview();
+  document.getElementById('importMappingFields').innerHTML = Object.entries(IMPORT_FIELD_LABELS).map(([field, label]) => {
+    const options = ['<option value="">Not mapped</option>'].concat(headers.map((heading, index) => {
+      const title = String(heading == null || String(heading).trim() === '' ? `Column ${index + 1}` : heading);
+      return `<option value="${index}">${escapeHtml(title)} (column ${index + 1})</option>`;
+    }));
+    return `<div><label for="importMap${field}">${escapeHtml(label)}</label>
+      <select id="importMap${field}" onchange="clearHistoricalPreview()">${options.join('')}</select></div>`;
+  }).join('');
+  document.getElementById('importStatus').textContent =
+    'Map every required field to the workbook column that contains it. Notes are optional.';
+}
+
+function validImportIsoDate(value) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(value || ''))) return false;
+  const parsed = new Date(`${value}T00:00:00.000Z`);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+}
+
+function excelCellDateToIso(value) {
+  if (typeof value === 'number' && Number.isFinite(value) && value >= 1 && value <= 100000) {
+    const day = Math.floor(value);
+    if (day === 60) return '';
+    const adjustedDay = day < 60 ? day + 1 : day;
+    return new Date(Date.UTC(1899, 11, 30) + adjustedDay * 86400000).toISOString().slice(0, 10);
+  }
+  if (typeof value !== 'string') return '';
+  const text = value.trim();
+  const isoMatch = /^(\d{4}-\d{2}-\d{2})(?:T.*)?$/.exec(text);
+  if (isoMatch) return validImportIsoDate(isoMatch[1]) ? isoMatch[1] : '';
+
+  const yearFirst = /^(\d{4})[./-](\d{1,2})[./-](\d{1,2})$/.exec(text);
+  if (yearFirst) {
+    const candidate = `${yearFirst[1]}-${yearFirst[2].padStart(2, '0')}-${yearFirst[3].padStart(2, '0')}`;
+    return validImportIsoDate(candidate) ? candidate : '';
+  }
+  const other = /^(\d{1,2})[./-](\d{1,2})[./-](\d{4})$/.exec(text);
+  if (!other) return '';
+  const first = Number(other[1]);
+  const second = Number(other[2]);
+  let day;
+  let month;
+  if (first > 12 && second <= 12) {
+    day = first;
+    month = second;
+  } else if (second > 12 && first <= 12) {
+    day = second;
+    month = first;
+  } else if (first === second && first <= 12) {
+    day = first;
+    month = second;
+  } else {
+    return '';
+  }
+  const candidate = `${other[3]}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+  return validImportIsoDate(candidate) ? candidate : '';
+}
+
+function buildMappedImportRows() {
+  const sheet = importSheet();
+  if (!sheet) return null;
+  const required = ['date', 'produced', 'sold', 'issues'];
+  const indexes = {};
+  for (const field of Object.keys(IMPORT_FIELD_LABELS)) {
+    const select = document.getElementById(`importMap${field}`);
+    indexes[field] = select && select.value !== '' ? Number(select.value) : null;
+  }
+  const missing = required.filter(field => indexes[field] == null);
+  if (missing.length) {
+    document.getElementById('importError').textContent =
+      `Map all required fields before previewing: ${missing.map(field => IMPORT_FIELD_LABELS[field].replace(' (required)', '')).join(', ')}.`;
+    return null;
+  }
+  const headerIndex = Number(document.getElementById('importHeaderRow').value) - 1;
+  const rows = [];
+  sheet.rows.forEach((source, index) => {
+    if (index <= headerIndex || !Array.isArray(source)) return;
+    if (!source.some(value => value != null && String(value).trim() !== '')) return;
+    const getValue = field => indexes[field] == null ? null : source[indexes[field]];
+    const notesMapped = indexes.notes != null;
+    rows.push({
+      row_number: index + 1,
+      date: excelCellDateToIso(getValue('date')),
+      produced: getValue('produced'),
+      sold: getValue('sold'),
+      issues: getValue('issues'),
+      ...(notesMapped ? { notes: getValue('notes') } : {}),
+    });
+  });
+  IMPORT_NOTES_MAPPED = indexes.notes != null;
+  if (!rows.length) {
+    document.getElementById('importError').textContent = 'No data rows were found below the selected header.';
+    return null;
+  }
+  if (rows.length > 2000) {
+    document.getElementById('importError').textContent = 'A maximum of 2000 data rows can be previewed at a time.';
+    return null;
+  }
+  document.getElementById('importError').textContent = '';
+  return rows;
+}
+
+function collectEditedImportRows() {
+  return [...document.querySelectorAll('#importPreviewRows tr[data-row-number]')].map(tr => {
+    const value = field => tr.querySelector(`[data-import-value="${field}"]`).value;
+    return {
+      row_number: Number(tr.getAttribute('data-row-number')),
+      date: value('date'),
+      produced: value('produced'),
+      sold: value('sold'),
+      issues: value('issues'),
+      ...(IMPORT_NOTES_MAPPED ? { notes: value('notes') } : {}),
+    };
+  });
+}
+
+function invalidateHistoricalPreview() {
+  IMPORT_PREVIEW_STALE = true;
+  const button = document.getElementById('confirmHistoricalImport');
+  if (button) button.disabled = true;
+  document.getElementById('importStatus').textContent = 'Preview changed. Re-run validation before confirming the import.';
+}
+
+function importStatusText(row) {
+  if (row.status === 'ready') return 'Ready to import';
+  if (row.status === 'duplicate_existing') {
+    const existing = row.existing_record || {};
+    return `Existing record: produced ${existing.produced}, sold ${existing.sold}, issues ${existing.issues}`;
+  }
+  return (row.validation_issues || []).join('; ');
+}
+
+function renderImportPreview() {
+  const area = document.getElementById('historicalPreview');
+  const host = document.getElementById('importPreviewRows');
+  const button = document.getElementById('confirmHistoricalImport');
+  const ready = IMPORT_PREVIEW_ROWS.filter(row => row.status === 'ready').length;
+  const conflicts = IMPORT_PREVIEW_ROWS.filter(row => row.status === 'duplicate_existing').length;
+  const attention = IMPORT_PREVIEW_ROWS.filter(row => row.status === 'needs_attention').length;
+  document.getElementById('importPreviewSummary').textContent =
+    `${IMPORT_PREVIEW_ROWS.length} rows · ${ready} new · ${conflicts} existing-date conflicts · ${attention} need attention`;
+  host.innerHTML = IMPORT_PREVIEW_ROWS.map(row => {
+    const rowClass = row.status === 'ready' ? 'import-row-ready' : row.status === 'duplicate_existing' ? 'import-row-conflict' : 'import-row-attention';
+    const notesValue = IMPORT_NOTES_MAPPED ? row.notes : '';
+    return `<tr class="${rowClass}" data-row-number="${row.row_number}">
+      <td class="mono-cell">${row.row_number}</td>
+      <td><input type="date" data-import-value="date" value="${validImportIsoDate(row.date) ? escapeHtml(row.date) : ''}" oninput="invalidateHistoricalPreview()"></td>
+      <td><input type="number" min="0" step="1" data-import-value="produced" value="${row.produced == null ? '' : escapeHtml(row.produced)}" oninput="invalidateHistoricalPreview()"></td>
+      <td><input type="number" min="0" step="1" data-import-value="sold" value="${row.sold == null ? '' : escapeHtml(row.sold)}" oninput="invalidateHistoricalPreview()"></td>
+      <td><input type="number" min="0" step="1" data-import-value="issues" value="${row.issues == null ? '' : escapeHtml(row.issues)}" oninput="invalidateHistoricalPreview()"></td>
+      <td><input type="text" data-import-value="notes" value="${escapeHtml(notesValue == null ? '' : notesValue)}" oninput="invalidateHistoricalPreview()" ${IMPORT_NOTES_MAPPED ? '' : 'disabled'}></td>
+      <td>${escapeHtml(importStatusText(row))}</td>
+    </tr>`;
+  }).join('');
+  document.getElementById('importReplaceOption').style.display = CURRENT_ROLE === 'admin' ? '' : 'none';
+  area.style.display = 'block';
+  button.disabled = IMPORT_PREVIEW_ROWS.length === 0;
+}
+
+async function inspectHistoricalWorkbook(file) {
+  clearHistoricalPreview();
+  document.getElementById('importError').textContent = '';
+  if (!file) return;
+  if (!/\.(xlsx|xls)$/i.test(file.name)) {
+    document.getElementById('importError').textContent = 'Choose a workbook with an .xlsx or .xls extension.';
+    return;
+  }
+  if (file.size > 4 * 1024 * 1024) {
+    document.getElementById('importError').textContent = 'Workbook is too large. Maximum file size is 4 MB.';
+    return;
+  }
+  const progress = document.getElementById('historicalImportProgress');
+  progress.hidden = false;
+  document.getElementById('importStatus').textContent = 'Uploading and reading workbook worksheets…';
+  const form = new FormData();
+  form.append('workbook', file);
+  const response = await fetchJson('/api/imports/inspect', {
+    method: 'POST',
+    body: form,
+    timeoutMs: 30000,
+  });
+  progress.hidden = true;
+  if (!response.ok) {
+    IMPORT_WORKBOOK = null;
+    document.getElementById('historicalMapping').style.display = 'none';
+    document.getElementById('importError').textContent = response.error || 'Could not read the Excel workbook.';
+    return;
+  }
+  IMPORT_WORKBOOK = response.data;
+  const sheetSelect = document.getElementById('importSheet');
+  sheetSelect.innerHTML = IMPORT_WORKBOOK.sheets.map((sheet, index) =>
+    `<option value="${index}">${escapeHtml(sheet.name)}</option>`).join('');
+  document.getElementById('historicalMapping').style.display = 'block';
+  document.getElementById('importHeaderRow').value = '1';
+  renderImportMapping();
+}
+
+async function previewHistoricalImport() {
+  const rows = IMPORT_PREVIEW_STALE ? collectEditedImportRows() : buildMappedImportRows();
+  if (!rows) return;
+  const progress = document.getElementById('historicalImportProgress');
+  progress.hidden = false;
+  document.getElementById('importStatus').textContent = `Validating ${rows.length} spreadsheet rows against saved records…`;
+  const response = await fetchJson('/api/imports/preview', {
+    method: 'POST',
+    body: JSON.stringify({ rows, notes_mapped: IMPORT_NOTES_MAPPED }),
+    timeoutMs: 30000,
+  });
+  progress.hidden = true;
+  if (!response.ok) {
+    document.getElementById('importError').textContent = response.error || 'Could not validate spreadsheet rows.';
+    return;
+  }
+  IMPORT_PREVIEW_ROWS = response.data.rows || [];
+  IMPORT_PREVIEW_STALE = false;
+  document.getElementById('importError').textContent = '';
+  renderImportPreview();
+  document.getElementById('importStatus').textContent = 'Review every row. Correct flagged values and preview again before confirming.';
+}
+
+async function executeHistoricalImport() {
+  if (!IMPORT_PREVIEW_ROWS || IMPORT_PREVIEW_STALE) return;
+  const action = document.getElementById('importDuplicateAction').value;
+  const conflicts = IMPORT_PREVIEW_ROWS.filter(row => row.status === 'duplicate_existing').length;
+  const ready = IMPORT_PREVIEW_ROWS.filter(row => row.status === 'ready').length;
+  const attention = IMPORT_PREVIEW_ROWS.filter(row => row.status === 'needs_attention').length;
+  const replaceWarning = action === 'replace'
+    ? ` This will explicitly replace ${conflicts} existing daily record(s).`
+    : ` ${conflicts} existing date conflict(s) will be skipped.`;
+  if (!confirm(`Import ${ready} new record(s)? ${attention} row(s) need attention and will not be imported.${replaceWarning}`)) return;
+
+  const progress = document.getElementById('historicalImportProgress');
+  const button = document.getElementById('confirmHistoricalImport');
+  progress.hidden = false;
+  button.disabled = true;
+  document.getElementById('importStatus').textContent = `Importing ${IMPORT_PREVIEW_ROWS.length} reviewed rows. Please wait…`;
+  const response = await fetchJson('/api/imports/execute', {
+    method: 'POST',
+    body: JSON.stringify({
+      filename: IMPORT_WORKBOOK.filename,
+      rows: IMPORT_PREVIEW_ROWS.map(row => ({
+        row_number: row.row_number,
+        date: row.date,
+        produced: row.produced,
+        sold: row.sold,
+        issues: row.issues,
+        ...(IMPORT_NOTES_MAPPED ? { notes: row.notes } : {}),
+      })),
+      notes_mapped: IMPORT_NOTES_MAPPED,
+      duplicate_action: action,
+    }),
+    timeoutMs: 60000,
+  });
+  progress.hidden = true;
+  if (!response.ok) {
+    button.disabled = false;
+    document.getElementById('importError').textContent = response.error || 'The import could not be completed.';
+    return;
+  }
+  const summary = response.data;
+  document.getElementById('importError').textContent = '';
+  document.getElementById('importStatus').textContent =
+    `Import finished: ${summary.records_imported} imported, ${summary.records_skipped} skipped, ` +
+    `${summary.records_attention} need attention, ${summary.records_replaced} replaced.`;
+  button.disabled = true;
+  await loadRecords();
+  renderKPIs();
+  renderChart();
+  renderHistory();
+  if (CURRENT_ROLE === 'admin') await loadImportHistory();
+}
+
+async function loadImportHistory() {
+  if (CURRENT_ROLE !== 'admin') return;
+  const response = await fetchJson('/api/imports/history');
+  if (!response.ok) {
+    document.getElementById('importStatus').textContent = response.error || 'Could not load import history.';
+    return;
+  }
+  const rows = response.data || [];
+  const host = document.getElementById('importHistoryRows');
+  const empty = document.getElementById('importHistoryEmpty');
+  empty.style.display = rows.length ? 'none' : 'block';
+  host.innerHTML = rows.map(entry => {
+    const user = USERS.find(item => String(item.id) === String(entry.imported_by));
+    const importedAt = entry.imported_at ? new Date(entry.imported_at).toLocaleString() : '';
+    return `<tr>
+      <td>${escapeHtml(entry.original_filename)}</td>
+      <td>${escapeHtml(importedAt)}</td>
+      <td>${escapeHtml(user ? user.username : entry.imported_by || '—')}</td>
+      <td>${fmt(entry.records_imported)}</td>
+      <td>${fmt(entry.records_skipped)}</td>
+      <td>${fmt(entry.records_attention)}</td>
+      <td>${fmt(entry.records_replaced)}</td>
+      <td>${escapeHtml(entry.status)}</td>
+    </tr>`;
+  }).join('');
+}
+
 function updateTripCalculations() {
   const sold = Number(document.getElementById('trip_sold')?.value) || 0;
   const returned = Number(document.getElementById('trip_returned')?.value) || 0;
@@ -1482,6 +1868,10 @@ function renderUsers() {
     const safeUsername = escapeHtml(user.username);
     const safeRole = escapeHtml(user.role);
     const isSelf = user.id === CURRENT_USER_ID;
+    const importPermission = user.role === 'employee'
+      ? `<label class="user-import-permission"><input type="checkbox" ${user.can_import_historical ? 'checked' : ''}
+          onchange="setHistoricalImportPermission('${escapeHtml(user.id)}', this)"> Allow historical imports</label>`
+      : '<div class="form-note">Admins always have historical import access.</div>';
     return `
     <div class="panel" style="padding:16px;">
       <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
@@ -1494,6 +1884,7 @@ function renderUsers() {
           ${isSelf ? '' : `<button class="row-del danger" data-action="delete-user" data-id="${user.id}" data-username="${safeUsername}">Delete</button>`}
         </div>
       </div>
+      <div style="margin-top:12px;">${importPermission}</div>
     </div>
   `;
   }).join('');
@@ -1507,11 +1898,17 @@ async function createUser() {
   if (password.length < 8) { alert('Password must be at least 8 characters'); return; }
   const response = await fetchJson('/api/users', {
     method: 'POST',
-    body: JSON.stringify({ username, password, role }),
+    body: JSON.stringify({
+      username,
+      password,
+      role,
+      can_import_historical: role === 'employee' && document.getElementById('newUserImportPermission').checked,
+    }),
   });
   if (!response.ok) { alert(response.error || 'Could not create user'); return; }
   document.getElementById('newUserName').value = '';
   document.getElementById('newUserPassword').value = '';
+  document.getElementById('newUserImportPermission').checked = false;
   await loadUsers();
   renderUsers();
 }
@@ -1554,6 +1951,35 @@ async function loadUsers() {
   USERS = response.ok ? (response.data || []) : [];
 }
 
+function updateNewUserImportPermissionVisibility() {
+  const employee = document.getElementById('newUserRole').value === 'employee';
+  document.getElementById('newUserImportPermissionWrap').style.display = employee ? '' : 'none';
+  if (!employee) document.getElementById('newUserImportPermission').checked = false;
+}
+
+async function setHistoricalImportPermission(id, checkbox) {
+  const target = USERS.find(user => String(user.id) === String(id));
+  if (!target) {
+    checkbox.checked = false;
+    alert('Could not find the selected user.');
+    return;
+  }
+  const previous = Boolean(target.can_import_historical);
+  checkbox.disabled = true;
+  const response = await fetchJson(`/api/users/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    body: JSON.stringify({ can_import_historical: checkbox.checked }),
+  });
+  checkbox.disabled = false;
+  if (!response.ok) {
+    checkbox.checked = previous;
+    alert(response.error || 'Could not update historical import permission');
+    return;
+  }
+  target.can_import_historical = checkbox.checked;
+  if (String(id) === String(CURRENT_USER_ID)) await loadImportAccess();
+}
+
 // ---------------- delegated handlers ----------------
 
 document.addEventListener('click', (event) => {
@@ -1578,6 +2004,8 @@ function renderAll() {
   
   const adminTab = document.getElementById('tab-admin');
   if (adminTab) adminTab.style.display = CURRENT_ROLE === 'admin' ? 'inline-flex' : 'none';
+  const importTab = document.getElementById('tab-imports');
+  if (importTab) importTab.style.display = CAN_IMPORT_HISTORICAL ? 'inline-flex' : 'none';
   const adminAnalytics = document.getElementById('adminPerformanceAnalytics');
   if (adminAnalytics) adminAnalytics.style.display = CURRENT_ROLE === 'admin' ? 'grid' : 'none';
   if (CURRENT_ROLE === 'admin') {
@@ -1671,6 +2099,7 @@ if (isWebOrigin && !isStandaloneApp) {
 async function initDashboard() {
   await loadRecords();
   if (CURRENT_ROLE === 'admin') await loadUsers();
+  await loadImportAccess();
   renderAll();
   await loadDailyOperations();
   await loadAttendanceLogbook();

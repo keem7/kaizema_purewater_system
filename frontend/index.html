@@ -7,7 +7,7 @@
 <meta name="description" content="Kaizema Pure Water production, sales, and daily operations dashboard.">
 <title>Kaizema Pure Water — Production &amp; Sales</title>
 <link rel="manifest" href="/manifest.webmanifest">
-<link rel="stylesheet" href="styles.css?v=3.0">
+<link rel="stylesheet" href="styles.css?v=3.1">
 <link rel="icon" type="image/jpeg" href="logo.jpg">
 <link rel="apple-touch-icon" href="/pwa-192.png">
 </head>
@@ -57,6 +57,7 @@
     <div class="nav-container">
       <button class="nav-tab active" id="tab-dashboard" onclick="switchTab('dashboard')">Dashboard</button>
       <button class="nav-tab" id="tab-reports" onclick="switchTab('reports')">Reports &amp; Analytics</button>
+      <button class="nav-tab" id="tab-imports" onclick="switchTab('imports')" style="display:none;">Historical Data Import</button>
       <button class="nav-tab" id="tab-admin" onclick="switchTab('admin')" style="display:none;">Admin Control Center</button>
     </div>
   </nav>
@@ -289,10 +290,14 @@
             </div>
             <div>
               <label for="newUserRole">Role</label>
-              <select id="newUserRole">
+              <select id="newUserRole" onchange="updateNewUserImportPermissionVisibility()">
                 <option value="employee">Employee</option>
                 <option value="admin">Admin</option>
               </select>
+            </div>
+            <div id="newUserImportPermissionWrap">
+              <label for="newUserImportPermission">Historical import access</label>
+              <label class="report-category"><input id="newUserImportPermission" type="checkbox"> Authorize this manager</label>
             </div>
             <div>
               <label class="btn-label">&nbsp;</label>
@@ -412,6 +417,71 @@
       </section>
       <div class="reports-grid" id="reportsGrid"></div>
     </div>
+
+    <!-- Historical workbook import -->
+    <div id="viewImports" class="tab-view" style="display:none;">
+      <div class="section-title"><span>HISTORICAL DATA IMPORT</span><span class="line"></span></div>
+      <div class="panel report-builder">
+        <p class="form-note">Upload a workbook, choose its worksheet and header row, then map its columns to Kaizema's daily record fields. Existing dates are shown as conflicts and skipped by default.</p>
+        <div class="form-grid">
+          <div class="full">
+            <label for="historicalWorkbook">Excel workbook (.xlsx or .xls)</label>
+            <input id="historicalWorkbook" type="file" accept=".xlsx,.xls" onchange="inspectHistoricalWorkbook(this.files[0])">
+          </div>
+        </div>
+        <div class="analytics-error" id="importError" role="status" aria-live="polite"></div>
+        <div class="form-note" id="importStatus" role="status" aria-live="polite"></div>
+        <div id="historicalMapping" style="display:none;">
+          <div class="form-grid">
+            <div>
+              <label for="importSheet">Worksheet</label>
+              <select id="importSheet" onchange="renderImportMapping()"></select>
+            </div>
+            <div>
+              <label for="importHeaderRow">Header row number</label>
+              <input id="importHeaderRow" type="number" min="1" value="1">
+            </div>
+            <div class="full">
+              <button type="button" class="tool-btn" onclick="loadImportColumnMapping()">Load columns</button>
+            </div>
+          </div>
+          <div class="form-grid" id="importMappingFields" style="margin-top:14px;"></div>
+          <button type="button" class="tool-btn wide" onclick="previewHistoricalImport()">Preview and validate rows</button>
+        </div>
+        <div id="historicalPreview" style="display:none; margin-top:18px;">
+          <div class="table-header-bar" style="margin-top:0;">
+            <div class="form-note" id="importPreviewSummary"></div>
+            <div>
+              <label for="importDuplicateAction">Existing-date conflicts</label>
+              <select id="importDuplicateAction">
+                <option value="skip">Skip existing records</option>
+                <option id="importReplaceOption" value="replace" style="display:none;">Replace conflicts (admin only)</option>
+              </select>
+            </div>
+          </div>
+          <div class="table-wrap" style="margin-top:12px;">
+            <table class="import-preview-table">
+              <thead><tr><th>Excel row</th><th>Manufacturing date</th><th>Produced</th><th>Sold</th><th>Issues</th><th>Notes</th><th>Validation / conflict</th></tr></thead>
+              <tbody id="importPreviewRows"></tbody>
+            </table>
+          </div>
+          <div class="attendance-actions">
+            <button type="button" class="submit-btn" id="confirmHistoricalImport" onclick="executeHistoricalImport()" disabled>Confirm import</button>
+          </div>
+          <progress id="historicalImportProgress" class="historical-import-progress" max="100" hidden></progress>
+        </div>
+      </div>
+      <div class="panel" id="importHistoryPanel" style="display:none;">
+        <div class="section-title"><span>HISTORICAL IMPORT HISTORY</span><span class="line"></span></div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Workbook</th><th>Imported</th><th>User</th><th>Imported</th><th>Skipped</th><th>Attention</th><th>Replaced</th><th>Status</th></tr></thead>
+            <tbody id="importHistoryRows"></tbody>
+          </table>
+        </div>
+        <div class="empty-state" id="importHistoryEmpty" style="display:none;">No historical imports have been recorded.</div>
+      </div>
+    </div>
   </main>
 
   <footer class="foot">Kaizema Pure Water &middot; Martin Farmer Street, New London, Kossoh Town, Freetown</footer>
@@ -441,6 +511,6 @@
   </div>
 </div>
 
-<script src="app.js?v=3.0"></script>
+<script src="app.js?v=3.1"></script>
 </body>
 </html>
