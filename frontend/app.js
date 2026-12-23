@@ -1477,15 +1477,27 @@ function loadImportColumnMapping(suggestedMapping) {
   document.getElementById('importError').textContent = '';
   const mapping = suggestedMapping || mapImportHeaders(headers);
   clearHistoricalPreview();
-  document.getElementById('importMappingFields').innerHTML = Object.entries(IMPORT_FIELD_LABELS).map(([field, label]) => {
-    const options = ['<option value="">Not mapped</option>'].concat(headers.map((heading, index) => {
-      const title = String(heading == null || String(heading).trim() === '' ? `Column ${index + 1}` : heading);
-      const selected = mapping[field] === index ? ' selected' : '';
-      return `<option value="${index}"${selected}>${escapeHtml(title)} (column ${index + 1})</option>`;
-    }));
-    return `<div><label for="importMap${field}">${escapeHtml(label)}</label>
-      <select id="importMap${field}" onchange="clearHistoricalPreview()">${options.join('')}</select></div>`;
-  }).join('');
+  const mappedColumns = new Map(Object.entries(mapping).map(([field, index]) => [index, field]));
+  document.getElementById('importMappingFields').innerHTML = `
+    <div class="table-wrap">
+      <table class="import-mapping-table">
+        <thead><tr><th>Report column</th><th>Heading in your Excel file</th><th>Kaizema field</th></tr></thead>
+        <tbody>${headers.map((heading, index) => {
+    const title = String(heading == null || String(heading).trim() === '' ? `Column ${index + 1}` : heading);
+    const selectedField = mappedColumns.get(index) || '';
+    const options = ['<option value="">Ignore this column</option>']
+      .concat(Object.entries(IMPORT_FIELD_LABELS).map(([field, label]) =>
+        `<option value="${field}"${selectedField === field ? ' selected' : ''}>${escapeHtml(label)}</option>`));
+    return `<tr>
+      <td class="mono-cell">Column ${index + 1}</td>
+      <td>${escapeHtml(title)}</td>
+      <td><select id="importMapColumn${index}" data-import-column="${index}" aria-label="Map Excel column ${index + 1}"
+        onchange="syncImportMappingOptions(); clearHistoricalPreview()">${options.join('')}</select></td>
+    </tr>`;
+  }).join('')}</tbody>
+      </table>
+    </div>`;
+  syncImportMappingOptions();
   const requiredMatches = ['date', 'produced', 'sold', 'issues'].filter(field => mapping[field] != null).length;
   if (requiredMatches === 4) {
     document.getElementById('importStatus').textContent =
@@ -1495,6 +1507,16 @@ function loadImportColumnMapping(suggestedMapping) {
     document.getElementById('importStatus').textContent =
       `Automatically matched ${requiredMatches} of 4 required fields in "${sheet.name}". Choose the missing or incorrect columns, then preview.`;
   }
+}
+
+function syncImportMappingOptions() {
+  const selects = [...document.querySelectorAll('#importMappingFields select[data-import-column]')];
+  const selectedFields = new Set(selects.map(select => select.value).filter(Boolean));
+  selects.forEach(select => {
+    [...select.options].forEach(option => {
+      option.disabled = Boolean(option.value && selectedFields.has(option.value) && option.value !== select.value);
+    });
+  });
 }
 
 function validImportIsoDate(value) {
@@ -1546,11 +1568,10 @@ function buildMappedImportRows() {
   const sheet = importSheet();
   if (!sheet) return null;
   const required = ['date', 'produced', 'sold', 'issues'];
-  const indexes = {};
-  for (const field of Object.keys(IMPORT_FIELD_LABELS)) {
-    const select = document.getElementById(`importMap${field}`);
-    indexes[field] = select && select.value !== '' ? Number(select.value) : null;
-  }
+  const indexes = Object.fromEntries(Object.keys(IMPORT_FIELD_LABELS).map(field => [field, null]));
+  document.querySelectorAll('#importMappingFields select[data-import-column]').forEach(select => {
+    if (select.value) indexes[select.value] = Number(select.getAttribute('data-import-column'));
+  });
   const missing = required.filter(field => indexes[field] == null);
   if (missing.length) {
     document.getElementById('importError').textContent =

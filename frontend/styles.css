@@ -272,6 +272,8 @@ input[type="date"]::-webkit-calendar-picker-indicator:hover{opacity:1;}
 .historical-import-progress{width:100%; height:12px; accent-color:var(--cyan);}
 .import-cancel-row{display:flex; align-items:center; gap:12px; flex-wrap:wrap;}
 .import-cancel-row .form-note{margin:0;}
+.import-mapping-table{min-width:560px;}
+.import-mapping-table select{min-width:220px;}
 .import-preview-table{min-width:1180px;}
 .import-preview-table input{min-height:36px; width:130px; padding:6px 8px; border:1px solid var(--line); border-radius:7px; background:var(--ink); color:var(--text); font:inherit;}
 .import-preview-table td:nth-child(6) input{width:220px;}

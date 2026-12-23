@@ -7,7 +7,7 @@
 <meta name="description" content="Kaizema Pure Water production, sales, and daily operations dashboard.">
 <title>Kaizema Pure Water — Production &amp; Sales</title>
 <link rel="manifest" href="/manifest.webmanifest">
-<link rel="stylesheet" href="styles.css?v=3.3">
+<link rel="stylesheet" href="styles.css?v=3.4">
 <link rel="icon" type="image/jpeg" href="logo.jpg">
 <link rel="apple-touch-icon" href="/pwa-192.png">
 </head>
@@ -446,7 +446,8 @@
               <button type="button" class="tool-btn" onclick="loadImportColumnMapping()">Load columns</button>
             </div>
           </div>
-          <div class="form-grid" id="importMappingFields" style="margin-top:14px;"></div>
+          <p class="form-note">The mapping list follows your Excel report from left to right. Keep the suggested matches, change any incorrect ones, or choose “Ignore this column” for columns you do not need.</p>
+          <div id="importMappingFields" style="margin-top:14px;"></div>
           <button type="button" class="tool-btn wide" id="previewHistoricalImport" onclick="previewHistoricalImport()">Preview and validate rows</button>
         </div>
         <div id="historicalPreview" style="display:none; margin-top:18px;">
@@ -511,6 +512,6 @@
   </div>
 </div>
 
-<script src="app.js?v=3.3"></script>
+<script src="app.js?v=3.4"></script>
 </body>
 </html>
