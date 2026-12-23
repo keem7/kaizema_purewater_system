@@ -1,9 +1,9 @@
 const express = require('express');
 const multer = require('multer');
 const XLSX = require('@e965/xlsx');
-const { requireAuth, requireAdmin } = require('../middleware/auth');
-const { getServiceClient } = require('../middleware/serviceClient');
-const { getUnitPrice } = require('../middleware/settings');
+const { requireAuth, requireAdmin } = require('../api/middleware/auth');
+const { getServiceClient } = require('../api/middleware/serviceClient');
+const { getUnitPrice } = require('../api/middleware/settings');
 
 const router = express.Router();
 const MAX_FILE_SIZE = 4 * 1024 * 1024;

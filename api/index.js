@@ -34,7 +34,7 @@ app.get('/health', (req, res) => {
 // --- routes ---
 app.use('/api', require('./routes/auth'));
 app.use('/api', require('./routes/users'));
-app.use('/api', require('./routes/imports'));
+app.use('/api', require('../server/imports'));
 app.use('/api', require('./routes/records'));
 app.use('/api', require('./routes/settings'));
 app.use('/api', require('./routes/operations'));
