@@ -25,6 +25,7 @@ let ATTENDANCE_LOGBOOK = [];
 let ATTENDANCE_LOGBOOK_EDIT_ID = null;
 let CAN_IMPORT_HISTORICAL = false;
 let IMPORT_WORKBOOK = null;
+let IMPORT_DATA_TYPE = 'daily_records';
 let IMPORT_PREVIEW_ROWS = null;
 let IMPORT_NOTES_MAPPED = false;
 let IMPORT_PREVIEW_STALE = false;
@@ -1303,6 +1304,11 @@ const IMPORT_FIELD_LABELS = {
   issues: 'Bundles with issues (required)',
   notes: 'Shift notes (optional)',
 };
+const EXPENSE_IMPORT_FIELD_LABELS = {
+  date: 'Expense date (required)',
+  description: 'Description (required)',
+  amount: 'Amount (required)',
+};
 const IMPORT_HEADER_ALIASES = {
   date: ['manufacturing date', 'manufacture date', 'production date', 'date of production', 'record date', 'work date', 'date', 'day'],
   produced: ['bundles produced', 'produced bundles', 'quantity produced', 'qty produced', 'production quantity', 'total production', 'units produced', 'made units', 'produced', 'production', 'manufactured', 'output', 'made'],
@@ -1310,6 +1316,38 @@ const IMPORT_HEADER_ALIASES = {
   issues: ['damaged bundles', 'bundles damaged', 'damaged units', 'defective', 'defects', 'damaged', 'damage', 'issues', 'wastage', 'waste', 'rejected', 'faulty', 'leaking'],
   notes: ['shift notes', 'remarks', 'comments', 'notes', 'description'],
 };
+const EXPENSE_IMPORT_HEADER_ALIASES = {
+  date: IMPORT_HEADER_ALIASES.date,
+  description: ['expense description', 'description', 'details', 'item', 'particulars', 'expense'],
+  amount: ['total le', 'total amount', 'amount paid', 'amount', 'total', 'cost', 'value'],
+};
+const EXPENSE_CATEGORY_OPTIONS = [
+  'Fuel',
+  'Water supply',
+  'Vehicle damage and repairs',
+  'Vehicle maintenance',
+  'Transportation',
+  'Electricity',
+  'Other expenses',
+];
+
+function importFieldLabels(dataType = IMPORT_DATA_TYPE) {
+  return dataType === 'daily_expenses' ? EXPENSE_IMPORT_FIELD_LABELS : IMPORT_FIELD_LABELS;
+}
+
+function importHeaderAliases(dataType = IMPORT_DATA_TYPE, sheetName = '') {
+  if (dataType === 'daily_expenses') return EXPENSE_IMPORT_HEADER_ALIASES;
+  const aliases = { ...IMPORT_HEADER_ALIASES };
+  const normalizedSheetName = normalizeImportHeader(sheetName);
+  if (normalizedSheetName === 'production') {
+    aliases.produced = [...aliases.produced, 'qty', 'quantity'];
+    aliases.sold = [...aliases.sold, 'supply to sales'];
+  }
+  if (normalizedSheetName === 'sales') {
+    aliases.sold = [...aliases.sold, 'supply'];
+  }
+  return aliases;
+}
 
 function normalizeImportHeader(value) {
   return String(value == null ? '' : value)
@@ -1321,20 +1359,20 @@ function normalizeImportHeader(value) {
     .replace(/\s+/g, ' ');
 }
 
-function scoreImportHeader(header, field) {
+function scoreImportHeader(header, field, dataType = IMPORT_DATA_TYPE, sheetName = '') {
   const normalized = normalizeImportHeader(header);
   if (!normalized) return 0;
-  return Math.max(...IMPORT_HEADER_ALIASES[field].map(alias => {
+  return Math.max(...importHeaderAliases(dataType, sheetName)[field].map(alias => {
     if (field === 'produced' && alias === 'production' && /\b(date|day)\b/.test(normalized)) return 0;
     if (normalized === alias) return 100 + alias.length / 100;
     return ` ${normalized} `.includes(` ${alias} `) ? 80 + alias.length / 100 : 0;
   }));
 }
 
-function mapImportHeaders(headers) {
-  const candidates = Object.keys(IMPORT_FIELD_LABELS).map(field => ({
+function mapImportHeaders(headers, dataType = IMPORT_DATA_TYPE, sheetName = '') {
+  const candidates = Object.keys(importFieldLabels(dataType)).map(field => ({
     field,
-    matches: headers.map((header, index) => ({ index, score: scoreImportHeader(header, field) }))
+    matches: headers.map((header, index) => ({ index, score: scoreImportHeader(header, field, dataType, sheetName) }))
       .filter(match => match.score >= 80)
       .sort((a, b) => b.score - a.score),
   })).sort((a, b) => (b.matches[0]?.score || 0) - (a.matches[0]?.score || 0));
@@ -1354,15 +1392,16 @@ function mapImportHeaders(headers) {
   return mapping;
 }
 
-function detectImportLayout(sheet) {
+function detectImportLayout(sheet, dataType = IMPORT_DATA_TYPE) {
   if (!sheet || !Array.isArray(sheet.rows)) return null;
   const maxHeaderRows = Math.min(sheet.rows.length, 30);
   let best = null;
   for (let index = 0; index < maxHeaderRows; index++) {
     const headers = sheet.rows[index] || [];
     if (!Array.isArray(headers) || !headers.some(value => normalizeImportHeader(value))) continue;
-    const mapping = mapImportHeaders(headers);
-    const requiredMatches = ['date', 'produced', 'sold', 'issues'].filter(field => mapping[field] != null).length;
+    const mapping = mapImportHeaders(headers, dataType, sheet.name);
+    const requiredFields = dataType === 'daily_expenses' ? ['date', 'description', 'amount'] : ['date', 'produced', 'sold', 'issues'];
+    const requiredMatches = requiredFields.filter(field => mapping[field] != null).length;
     const mappedFields = Object.keys(mapping).length;
     const dataRows = sheet.rows.slice(index + 1, index + 4)
       .filter(row => Array.isArray(row) && row.some(value => value != null && String(value).trim() !== '')).length;
@@ -1372,10 +1411,10 @@ function detectImportLayout(sheet) {
   return best || { headerRow: 1, mapping: {}, score: 0 };
 }
 
-function detectWorkbookImportLayout(workbook) {
+function detectWorkbookImportLayout(workbook, dataType = IMPORT_DATA_TYPE) {
   let best = null;
   workbook.sheets.forEach((sheet, sheetIndex) => {
-    const layout = detectImportLayout(sheet);
+    const layout = detectImportLayout(sheet, dataType);
     if (!layout) return;
     if (!best || layout.score > best.score) best = { ...layout, sheetIndex };
   });
@@ -1396,6 +1435,15 @@ function importSheet() {
   const select = document.getElementById('importSheet');
   const index = select ? Number(select.value) : 0;
   return IMPORT_WORKBOOK.sheets[index] || null;
+}
+
+function setImportDataType(dataType) {
+  if (!['daily_records', 'daily_expenses'].includes(dataType)) return;
+  IMPORT_DATA_TYPE = dataType;
+  document.getElementById('importExpenseNote').style.display = dataType === 'daily_expenses' ? 'block' : 'none';
+  document.getElementById('importDuplicateAction').disabled = dataType === 'daily_expenses';
+  document.getElementById('importDuplicateAction').value = 'skip';
+  if (IMPORT_WORKBOOK) renderImportMapping(true);
 }
 
 function clearHistoricalPreview() {
@@ -1443,11 +1491,11 @@ function renderImportMapping(autoSelectBestSheet = false) {
   clearHistoricalPreview();
   const sheetSelect = document.getElementById('importSheet');
   if (autoSelectBestSheet) {
-    const best = detectWorkbookImportLayout(IMPORT_WORKBOOK);
+    const best = detectWorkbookImportLayout(IMPORT_WORKBOOK, IMPORT_DATA_TYPE);
     if (best) sheetSelect.value = String(best.sheetIndex);
   }
   const sheet = importSheet();
-  const layout = detectImportLayout(sheet);
+  const layout = detectImportLayout(sheet, IMPORT_DATA_TYPE);
   const header = document.getElementById('importHeaderRow');
   const maxHeader = Math.max(1, (sheet && sheet.rows.length) || 1);
   header.max = maxHeader;
@@ -1475,7 +1523,7 @@ function loadImportColumnMapping(suggestedMapping) {
     return;
   }
   document.getElementById('importError').textContent = '';
-  const mapping = suggestedMapping || mapImportHeaders(headers);
+  const mapping = suggestedMapping || mapImportHeaders(headers, IMPORT_DATA_TYPE, sheet.name);
   clearHistoricalPreview();
   const mappedColumns = new Map(Object.entries(mapping).map(([field, index]) => [index, field]));
   document.getElementById('importMappingFields').innerHTML = `
@@ -1486,7 +1534,7 @@ function loadImportColumnMapping(suggestedMapping) {
     const title = String(heading == null || String(heading).trim() === '' ? `Column ${index + 1}` : heading);
     const selectedField = mappedColumns.get(index) || '';
     const options = ['<option value="">Ignore this column</option>']
-      .concat(Object.entries(IMPORT_FIELD_LABELS).map(([field, label]) =>
+      .concat(Object.entries(importFieldLabels()).map(([field, label]) =>
         `<option value="${field}"${selectedField === field ? ' selected' : ''}>${escapeHtml(label)}</option>`));
     return `<tr>
       <td class="mono-cell">Column ${index + 1}</td>
@@ -1498,14 +1546,17 @@ function loadImportColumnMapping(suggestedMapping) {
       </table>
     </div>`;
   syncImportMappingOptions();
-  const requiredMatches = ['date', 'produced', 'sold', 'issues'].filter(field => mapping[field] != null).length;
-  if (requiredMatches === 4) {
+  const requiredFields = IMPORT_DATA_TYPE === 'daily_expenses'
+    ? ['date', 'description', 'amount']
+    : ['date', 'produced', 'sold', 'issues'];
+  const requiredMatches = requiredFields.filter(field => mapping[field] != null).length;
+  if (mapping.date != null) {
     document.getElementById('importStatus').textContent =
-      `Automatically matched all required fields in "${sheet.name}". Checking the preview now; review the matches and rows before saving.`;
+      `Automatically matched ${requiredMatches} of ${requiredFields.length} fields in "${sheet.name}". Checking the preview now; missing values will be flagged for correction.`;
     previewHistoricalImport();
   } else {
     document.getElementById('importStatus').textContent =
-      `Automatically matched ${requiredMatches} of 4 required fields in "${sheet.name}". Choose the missing or incorrect columns, then preview.`;
+      `Automatically matched ${requiredMatches} of ${requiredFields.length} fields in "${sheet.name}". Match the date column, then preview; other missing values can be corrected in the preview.`;
   }
 }
 
@@ -1564,37 +1615,55 @@ function excelCellDateToIso(value) {
   return validImportIsoDate(candidate) ? candidate : '';
 }
 
+function guessExpenseCategory(description, sheetName) {
+  const text = `${description || ''} ${sheetName || ''}`.toLowerCase();
+  if (/\b(fuel|diesel|petrol|gasoline|genset|bai\s*593)\b/.test(text)) return 'Fuel';
+  if (/\b(water|10kl)\b/.test(text)) return 'Water supply';
+  if (/\b(breakdown|damage|repair|tyre|tire)\b/.test(text)) return 'Vehicle damage and repairs';
+  if (/\b(maintenance|maint)\b/.test(text)) return 'Vehicle maintenance';
+  if (/\b(toll|transport|food)\b/.test(text)) return 'Transportation';
+  if (/\b(energy|electric|electricity)\b/.test(text)) return 'Electricity';
+  return 'Other expenses';
+}
+
 function buildMappedImportRows() {
   const sheet = importSheet();
   if (!sheet) return null;
-  const required = ['date', 'produced', 'sold', 'issues'];
-  const indexes = Object.fromEntries(Object.keys(IMPORT_FIELD_LABELS).map(field => [field, null]));
+  const labels = importFieldLabels();
+  const indexes = Object.fromEntries(Object.keys(labels).map(field => [field, null]));
   document.querySelectorAll('#importMappingFields select[data-import-column]').forEach(select => {
     if (select.value) indexes[select.value] = Number(select.getAttribute('data-import-column'));
   });
-  const missing = required.filter(field => indexes[field] == null);
-  if (missing.length) {
-    document.getElementById('importError').textContent =
-      `Map all required fields before previewing: ${missing.map(field => IMPORT_FIELD_LABELS[field].replace(' (required)', '')).join(', ')}.`;
+  if (indexes.date == null) {
+    document.getElementById('importError').textContent = 'Map the date column before previewing.';
     return null;
   }
   const headerIndex = Number(document.getElementById('importHeaderRow').value) - 1;
   const rows = [];
   sheet.rows.forEach((source, index) => {
     if (index <= headerIndex || !Array.isArray(source)) return;
-    if (!source.some(value => value != null && String(value).trim() !== '')) return;
+    if (!source.some(value =>
+      value != null && String(value).trim() !== '' && !(typeof value === 'number' && value === 0))) return;
     const getValue = field => indexes[field] == null ? null : source[indexes[field]];
-    const notesMapped = indexes.notes != null;
-    rows.push({
-      row_number: index + 1,
-      date: excelCellDateToIso(getValue('date')),
-      produced: getValue('produced'),
-      sold: getValue('sold'),
-      issues: getValue('issues'),
-      ...(notesMapped ? { notes: getValue('notes') } : {}),
-    });
+    const row = { row_number: index + 1, date: excelCellDateToIso(getValue('date')) };
+    if (IMPORT_DATA_TYPE === 'daily_expenses') {
+      const description = getValue('description');
+      row.description = description == null ? '' : String(description).trim();
+      row.amount = getValue('amount');
+      row.category = guessExpenseCategory(row.description, sheet.name);
+      const mappedColumns = new Set([indexes.date, indexes.description, indexes.amount]);
+      row.has_other_data = source.some((value, columnIndex) =>
+        !mappedColumns.has(columnIndex) && value != null && String(value).trim() !== '' &&
+        !(typeof value === 'number' && value === 0));
+    } else {
+      row.produced = getValue('produced');
+      row.sold = getValue('sold');
+      row.issues = getValue('issues');
+      if (indexes.notes != null) row.notes = getValue('notes');
+    }
+    rows.push(row);
   });
-  IMPORT_NOTES_MAPPED = indexes.notes != null;
+  IMPORT_NOTES_MAPPED = IMPORT_DATA_TYPE === 'daily_records' && indexes.notes != null;
   if (!rows.length) {
     document.getElementById('importError').textContent = 'No data rows were found below the selected header.';
     return null;
@@ -1610,6 +1679,16 @@ function buildMappedImportRows() {
 function collectEditedImportRows() {
   return [...document.querySelectorAll('#importPreviewRows tr[data-row-number]')].map(tr => {
     const value = field => tr.querySelector(`[data-import-value="${field}"]`).value;
+    if (IMPORT_DATA_TYPE === 'daily_expenses') {
+      return {
+        row_number: Number(tr.getAttribute('data-row-number')),
+        date: value('date'),
+        description: value('description'),
+        amount: value('amount'),
+        category: value('category'),
+        has_other_data: tr.getAttribute('data-has-other-data') === 'true',
+      };
+    }
     return {
       row_number: Number(tr.getAttribute('data-row-number')),
       date: value('date'),
@@ -1629,8 +1708,10 @@ function invalidateHistoricalPreview() {
 }
 
 function importStatusText(row) {
+  if (row.status === 'empty') return 'No expense details; skipped';
   if (row.status === 'ready') return 'Ready to import';
   if (row.status === 'duplicate_existing') {
+    if (IMPORT_DATA_TYPE === 'daily_expenses') return 'Already imported from this workbook row';
     const existing = row.existing_record || {};
     return `Existing record: produced ${existing.produced}, sold ${existing.sold}, issues ${existing.issues}`;
   }
@@ -1641,31 +1722,59 @@ function renderImportPreview() {
   const area = document.getElementById('historicalPreview');
   const host = document.getElementById('importPreviewRows');
   const button = document.getElementById('confirmHistoricalImport');
+  const headers = document.getElementById('importPreviewHeaders');
   const ready = IMPORT_PREVIEW_ROWS.filter(row => row.status === 'ready').length;
   const conflicts = IMPORT_PREVIEW_ROWS.filter(row => row.status === 'duplicate_existing').length;
   const attention = IMPORT_PREVIEW_ROWS.filter(row => row.status === 'needs_attention').length;
-  document.getElementById('importPreviewSummary').textContent =
-    `${IMPORT_PREVIEW_ROWS.length} rows · ${ready} new · ${conflicts} existing-date conflicts · ${attention} need attention`;
-  host.innerHTML = IMPORT_PREVIEW_ROWS.map(row => {
-    const rowClass = row.status === 'ready' ? 'import-row-ready' : row.status === 'duplicate_existing' ? 'import-row-conflict' : 'import-row-attention';
-    const notesValue = IMPORT_NOTES_MAPPED ? row.notes : '';
-    return `<tr class="${rowClass}" data-row-number="${row.row_number}">
-      <td class="mono-cell">${row.row_number}</td>
-      <td><input type="date" data-import-value="date" value="${validImportIsoDate(row.date) ? escapeHtml(row.date) : ''}" oninput="invalidateHistoricalPreview()"></td>
-      <td><input type="number" min="0" step="1" data-import-value="produced" value="${row.produced == null ? '' : escapeHtml(row.produced)}" oninput="invalidateHistoricalPreview()"></td>
-      <td><input type="number" min="0" step="1" data-import-value="sold" value="${row.sold == null ? '' : escapeHtml(row.sold)}" oninput="invalidateHistoricalPreview()"></td>
-      <td><input type="number" min="0" step="1" data-import-value="issues" value="${row.issues == null ? '' : escapeHtml(row.issues)}" oninput="invalidateHistoricalPreview()"></td>
-      <td><input type="text" data-import-value="notes" value="${escapeHtml(notesValue == null ? '' : notesValue)}" oninput="invalidateHistoricalPreview()" ${IMPORT_NOTES_MAPPED ? '' : 'disabled'}></td>
-      <td>${escapeHtml(importStatusText(row))}</td>
-    </tr>`;
-  }).join('');
-  document.getElementById('importReplaceOption').style.display = CURRENT_ROLE === 'admin' ? '' : 'none';
+  const empty = IMPORT_PREVIEW_ROWS.filter(row => row.status === 'empty').length;
+  document.getElementById('importPreviewSummary').textContent = IMPORT_DATA_TYPE === 'daily_expenses'
+    ? `${IMPORT_PREVIEW_ROWS.length} rows · ${ready} new expenses · ${conflicts} already imported · ${empty} empty rows skipped · ${attention} need attention`
+    : `${IMPORT_PREVIEW_ROWS.length} rows · ${ready} new · ${conflicts} existing-date conflicts · ${attention} need attention`;
+  if (IMPORT_DATA_TYPE === 'daily_expenses') {
+    headers.innerHTML = '<th>Excel row</th><th>Expense date</th><th>Description</th><th>Amount</th><th>Category</th><th>Validation / conflict</th>';
+    host.innerHTML = IMPORT_PREVIEW_ROWS.map(row => {
+      const rowClass = row.status === 'ready' ? 'import-row-ready' : row.status === 'duplicate_existing' ? 'import-row-conflict' : 'import-row-attention';
+      const categoryOptions = EXPENSE_CATEGORY_OPTIONS.map(category =>
+        `<option value="${escapeHtml(category)}"${row.category === category ? ' selected' : ''}>${escapeHtml(category)}</option>`).join('');
+      return `<tr class="${rowClass}" data-row-number="${row.row_number}" data-has-other-data="${row.has_other_data ? 'true' : 'false'}">
+        <td class="mono-cell">${row.row_number}</td>
+        <td><input type="date" data-import-value="date" value="${validImportIsoDate(row.date) ? escapeHtml(row.date) : ''}" oninput="invalidateHistoricalPreview()"></td>
+        <td><input type="text" data-import-value="description" value="${escapeHtml(row.description || '')}" oninput="invalidateHistoricalPreview()"></td>
+        <td><input type="number" min="0" step="0.01" data-import-value="amount" value="${row.amount == null ? '' : escapeHtml(row.amount)}" oninput="invalidateHistoricalPreview()"></td>
+        <td><select data-import-value="category" onchange="invalidateHistoricalPreview()">${categoryOptions}</select></td>
+        <td>${escapeHtml(importStatusText(row))}</td>
+      </tr>`;
+    }).join('');
+  } else {
+    headers.innerHTML = '<th>Excel row</th><th>Manufacturing date</th><th>Produced</th><th>Sold</th><th>Issues</th><th>Notes</th><th>Validation / conflict</th>';
+    host.innerHTML = IMPORT_PREVIEW_ROWS.map(row => {
+      const rowClass = row.status === 'ready' ? 'import-row-ready' : row.status === 'duplicate_existing' ? 'import-row-conflict' : 'import-row-attention';
+      const notesValue = IMPORT_NOTES_MAPPED ? row.notes : '';
+      return `<tr class="${rowClass}" data-row-number="${row.row_number}">
+        <td class="mono-cell">${row.row_number}</td>
+        <td><input type="date" data-import-value="date" value="${validImportIsoDate(row.date) ? escapeHtml(row.date) : ''}" oninput="invalidateHistoricalPreview()"></td>
+        <td><input type="number" min="0" step="1" data-import-value="produced" value="${row.produced == null ? '' : escapeHtml(row.produced)}" oninput="invalidateHistoricalPreview()"></td>
+        <td><input type="number" min="0" step="1" data-import-value="sold" value="${row.sold == null ? '' : escapeHtml(row.sold)}" oninput="invalidateHistoricalPreview()"></td>
+        <td><input type="number" min="0" step="1" data-import-value="issues" value="${row.issues == null ? '' : escapeHtml(row.issues)}" oninput="invalidateHistoricalPreview()"></td>
+        <td><input type="text" data-import-value="notes" value="${escapeHtml(notesValue == null ? '' : notesValue)}" oninput="invalidateHistoricalPreview()" ${IMPORT_NOTES_MAPPED ? '' : 'disabled'}></td>
+        <td>${escapeHtml(importStatusText(row))}</td>
+      </tr>`;
+    }).join('');
+  }
+  document.getElementById('importReplaceOption').style.display =
+    IMPORT_DATA_TYPE === 'daily_records' && CURRENT_ROLE === 'admin' ? '' : 'none';
+  document.getElementById('importDuplicateAction').closest('div').style.display =
+    IMPORT_DATA_TYPE === 'daily_records' ? '' : 'none';
   area.style.display = 'block';
   button.disabled = IMPORT_PREVIEW_ROWS.length === 0;
 }
 
 async function inspectHistoricalWorkbook(file) {
   if (IMPORT_SAVING) return;
+  IMPORT_DATA_TYPE = document.getElementById('importDataType').value;
+  document.getElementById('importExpenseNote').style.display =
+    IMPORT_DATA_TYPE === 'daily_expenses' ? 'block' : 'none';
+  document.getElementById('importDuplicateAction').disabled = IMPORT_DATA_TYPE === 'daily_expenses';
   clearHistoricalPreview();
   IMPORT_SAVE_COMPLETED = false;
   IMPORT_WORKBOOK = null;
@@ -1720,12 +1829,22 @@ async function previewHistoricalImport() {
   const previewButton = document.getElementById('previewHistoricalImport');
   previewButton.disabled = true;
   progress.hidden = false;
-  document.getElementById('importStatus').textContent = `Validating ${rows.length} spreadsheet rows against saved records…`;
+  document.getElementById('importStatus').textContent = IMPORT_DATA_TYPE === 'daily_expenses'
+    ? `Validating ${rows.length} expense rows against previous imports…`
+    : `Validating ${rows.length} spreadsheet rows against saved records…`;
   const controller = new AbortController();
   IMPORT_REQUEST_CONTROLLER = controller;
   const response = await fetchJson('/api/imports/preview', {
     method: 'POST',
-    body: JSON.stringify({ rows, notes_mapped: IMPORT_NOTES_MAPPED }),
+    body: JSON.stringify({
+      data_type: IMPORT_DATA_TYPE,
+      rows,
+      notes_mapped: IMPORT_NOTES_MAPPED,
+      ...(IMPORT_DATA_TYPE === 'daily_expenses' ? {
+        workbook_key: IMPORT_WORKBOOK.workbook_key,
+        source_sheet: importSheet().name,
+      } : {}),
+    }),
     timeoutMs: 30000,
     signal: controller.signal,
   });
@@ -1747,14 +1866,17 @@ async function previewHistoricalImport() {
 
 async function executeHistoricalImport() {
   if (!IMPORT_PREVIEW_ROWS || IMPORT_PREVIEW_STALE || IMPORT_SAVING) return;
-  const action = document.getElementById('importDuplicateAction').value;
+  const action = IMPORT_DATA_TYPE === 'daily_expenses' ? 'skip' : document.getElementById('importDuplicateAction').value;
   const conflicts = IMPORT_PREVIEW_ROWS.filter(row => row.status === 'duplicate_existing').length;
   const ready = IMPORT_PREVIEW_ROWS.filter(row => row.status === 'ready').length;
   const attention = IMPORT_PREVIEW_ROWS.filter(row => row.status === 'needs_attention').length;
-  const replaceWarning = action === 'replace'
+  const replaceWarning = IMPORT_DATA_TYPE !== 'daily_records'
+    ? ''
+    : action === 'replace'
     ? ` This will explicitly replace ${conflicts} existing daily record(s).`
     : ` ${conflicts} existing date conflict(s) will be skipped.`;
-  if (!confirm(`Import ${ready} new record(s)? ${attention} row(s) need attention and will not be imported.${replaceWarning}`)) return;
+  const itemName = IMPORT_DATA_TYPE === 'daily_expenses' ? 'expense(s)' : 'record(s)';
+  if (!confirm(`Import ${ready} new ${itemName}? ${attention} row(s) need attention and will not be imported.${replaceWarning}`)) return;
 
   const progress = document.getElementById('historicalImportProgress');
   const button = document.getElementById('confirmHistoricalImport');
@@ -1764,6 +1886,7 @@ async function executeHistoricalImport() {
   cancelButton.disabled = true;
   cancelButton.textContent = 'Saving import…';
   document.getElementById('historicalWorkbook').disabled = true;
+  document.getElementById('importDataType').disabled = true;
   document.querySelectorAll('#historicalMapping input, #historicalMapping select, #importDuplicateAction')
     .forEach(element => { element.disabled = true; });
   IMPORT_SAVING = true;
@@ -1773,13 +1896,25 @@ async function executeHistoricalImport() {
     method: 'POST',
     body: JSON.stringify({
       filename: IMPORT_WORKBOOK.filename,
+      data_type: IMPORT_DATA_TYPE,
+      ...(IMPORT_DATA_TYPE === 'daily_expenses' ? {
+        workbook_key: IMPORT_WORKBOOK.workbook_key,
+        source_sheet: importSheet().name,
+      } : {}),
       rows: IMPORT_PREVIEW_ROWS.map(row => ({
         row_number: row.row_number,
         date: row.date,
-        produced: row.produced,
-        sold: row.sold,
-        issues: row.issues,
-        ...(IMPORT_NOTES_MAPPED ? { notes: row.notes } : {}),
+        ...(IMPORT_DATA_TYPE === 'daily_expenses' ? {
+          description: row.description,
+          amount: row.amount,
+          category: row.category,
+          has_other_data: row.has_other_data,
+        } : {
+          produced: row.produced,
+          sold: row.sold,
+          issues: row.issues,
+          ...(IMPORT_NOTES_MAPPED ? { notes: row.notes } : {}),
+        }),
       })),
       notes_mapped: IMPORT_NOTES_MAPPED,
       duplicate_action: action,
@@ -1788,6 +1923,7 @@ async function executeHistoricalImport() {
   });
   IMPORT_SAVING = false;
   document.getElementById('historicalWorkbook').disabled = false;
+  document.getElementById('importDataType').disabled = false;
   document.querySelectorAll('#historicalMapping input, #historicalMapping select, #importDuplicateAction')
     .forEach(element => { element.disabled = false; });
   cancelButton.disabled = false;
@@ -1803,13 +1939,17 @@ async function executeHistoricalImport() {
   const summary = response.data;
   document.getElementById('importError').textContent = '';
   document.getElementById('importStatus').textContent =
-    `Import finished: ${summary.records_imported} imported, ${summary.records_skipped} skipped, ` +
+    `${IMPORT_DATA_TYPE === 'daily_expenses' ? 'Expense import' : 'Import'} finished: ${summary.records_imported} imported, ${summary.records_skipped} skipped, ` +
     `${summary.records_attention} need attention, ${summary.records_replaced} replaced.`;
   button.disabled = true;
-  await loadRecords();
-  renderKPIs();
-  renderChart();
-  renderHistory();
+  if (IMPORT_DATA_TYPE === 'daily_records') {
+    await loadRecords();
+    renderKPIs();
+    renderChart();
+    renderHistory();
+  } else {
+    await loadDailyOperations();
+  }
   if (CURRENT_ROLE === 'admin') await loadImportHistory();
 }
 
@@ -1829,6 +1969,7 @@ async function loadImportHistory() {
     const importedAt = entry.imported_at ? new Date(entry.imported_at).toLocaleString() : '';
     return `<tr>
       <td>${escapeHtml(entry.original_filename)}</td>
+      <td>${entry.import_type === 'daily_expenses' ? 'Daily expenses' : 'Daily records'}</td>
       <td>${escapeHtml(importedAt)}</td>
       <td>${escapeHtml(user ? user.username : entry.imported_by || '—')}</td>
       <td>${fmt(entry.records_imported)}</td>

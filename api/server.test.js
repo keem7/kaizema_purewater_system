@@ -137,6 +137,20 @@ function makeFakeDb(seedUsers = [], seedRecords = []) {
         insert(rows) {
           const arr = Array.isArray(rows) ? rows : [rows];
           const target = tableRows(table);
+          const expenseImportDuplicate = table === 'daily_expenses' && arr.some(row =>
+            row.import_source_key && target.some(existing => existing.import_source_key === row.import_source_key));
+          if (expenseImportDuplicate) {
+            const errorResult = { data: null, error: { code: '23505', message: 'duplicate import source row' } };
+            return {
+              select() {
+                const result = Promise.resolve(errorResult);
+                result.single = () => Promise.resolve(errorResult);
+                result.maybeSingle = result.single;
+                return result;
+              },
+              then(resolve) { return Promise.resolve(errorResult).then(resolve); },
+            };
+          }
           arr.forEach(r => {
             nextId[table] = (nextId[table] || 0) + 1;
             if (r.id == null) {
@@ -237,6 +251,29 @@ function makeWorkbookBuffer(bookType) {
   sheet.A3.z = 'dd/mm/yyyy';
   XLSX.utils.book_append_sheet(workbook, sheet, 'Past Production');
   return XLSX.write(workbook, { type: 'buffer', bookType });
+}
+
+function makeExpenseWorkbookBuffer() {
+  const workbook = XLSX.utils.book_new();
+  const sheet = XLSX.utils.aoa_to_sheet([
+    ['Expenditure Tracking'],
+    [null, null, null, null, new Date(Date.UTC(2026, 6, 1))],
+    ['Date', 'Description', 'Qty', 'Unit Cost', 'Total (Le)'],
+    [new Date(Date.UTC(2026, 5, 29)), 'Diesel for BAI 593', 51, 35, 1785],
+    [new Date(Date.UTC(2026, 5, 30)), '10Kl water', 1, 2000, 2000],
+    [new Date(Date.UTC(2026, 5, 30)), null, null, null, 0],
+    [new Date(Date.UTC(2026, 6, 1)), null, 1, null, 0],
+  ]);
+  XLSX.utils.book_append_sheet(workbook, sheet, 'Expense');
+  const fuel = XLSX.utils.aoa_to_sheet([
+    ['Fuel Expenditure Tracking'],
+    ['Date', 'Description', 'Odometer Before', 'Odometer After', 'km', 'Qty', 'Unit Cost', 'Total (Le)'],
+    [new Date(Date.UTC(2026, 5, 30)), 'BAI 593', 231939, 232247, 308, 51, 35, 1785],
+    [new Date(Date.UTC(2026, 6, 4)), null, 232247, 232542, 295, 45, 35, 1575],
+    [new Date(Date.UTC(2026, 6, 11)), null, 232542, null, -232542, 47, null, 0],
+  ]);
+  XLSX.utils.book_append_sheet(workbook, fuel, 'BAI 593');
+  return XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' });
 }
 
 function workbookForm(buffer, filename) {
@@ -742,6 +779,139 @@ test('historical Excel import maps dates, protects duplicates, and records impor
         headers: managerHeaders,
       });
       assert.equal(managerHistory.status, 403);
+    });
+  });
+});
+
+test('historical expense import preserves ledger dates, flags incomplete rows, and is retry-safe', async () => {
+  const fake = makeFakeDb([
+    { id: 2, username: 'Manager', role: 'employee' },
+  ]);
+  const managerToken = await signToken({ id: 2, username: 'Manager', role: 'employee' });
+  const app = require('./index');
+  fake._tables.daily_expenses.push({
+    work_date: '2026-12-18', category: 'Fuel', description: 'Existing December fuel',
+    amount: 350, created_by: 2, import_source_key: null,
+  });
+
+  await withFakeClient(fake, async () => {
+    await withServer(app, async port => {
+      const headers = { Authorization: `Bearer ${managerToken}` };
+      const inspected = await fetch(`http://127.0.0.1:${port}/api/imports/inspect`, {
+        method: 'POST',
+        headers,
+        body: workbookForm(makeExpenseWorkbookBuffer(), 'KAIZEMA Daily Diary - June - July.xlsx'),
+      });
+      assert.equal(inspected.status, 200);
+      const workbook = await inspected.json();
+      assert.deepEqual(workbook.sheets.map(sheet => sheet.name), ['Expense', 'BAI 593']);
+      assert.equal(workbook.workbook_key.length, 64);
+      assert.deepEqual(workbook.sheets[0].rows[2].slice(0, 5), [
+        'Date', 'Description', 'Qty', 'Unit Cost', 'Total (Le)',
+      ]);
+      assert.equal(workbook.sheets[1].rows[4][5], 47);
+
+      const rows = [
+        {
+          row_number: 4, date: '2026-06-29', description: 'Diesel for BAI 593',
+          amount: 1785, category: 'Fuel', sheet_name: 'Expense',
+        },
+        {
+          row_number: 5, date: '2026-06-30', description: '10Kl water', amount: 2000,
+          category: 'Water supply', sheet_name: 'Expense',
+        },
+        {
+          row_number: 6, date: '2026-06-30', description: '', amount: 0,
+          category: 'Other expenses', sheet_name: 'Expense',
+        },
+        {
+          row_number: 7, date: '2026-07-01', description: '', amount: 0,
+          category: 'Other expenses', has_other_data: true, sheet_name: 'Expense',
+        },
+      ];
+      const preview = await fetch(`http://127.0.0.1:${port}/api/imports/preview`, {
+        method: 'POST',
+        headers: { ...headers, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          data_type: 'daily_expenses',
+          rows,
+          workbook_key: workbook.workbook_key,
+          source_sheet: 'Expense',
+        }),
+      });
+      assert.equal(preview.status, 200);
+      assert.deepEqual((await preview.json()).rows.map(row => row.status), [
+        'ready', 'ready', 'empty', 'needs_attention',
+      ]);
+      const fuelPreview = await fetch(`http://127.0.0.1:${port}/api/imports/preview`, {
+        method: 'POST',
+        headers: { ...headers, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          data_type: 'daily_expenses',
+          rows: [{
+            row_number: 5, date: '2026-07-11', description: '', amount: 0,
+            category: 'Fuel', has_other_data: true,
+          }],
+          workbook_key: workbook.workbook_key,
+          source_sheet: 'BAI 593',
+        }),
+      });
+      assert.equal(fuelPreview.status, 200);
+      const incompleteFuelRow = (await fuelPreview.json()).rows[0];
+      assert.equal(incompleteFuelRow.status, 'needs_attention');
+      assert.ok(incompleteFuelRow.validation_issues.includes('Missing expense description'));
+      assert.ok(incompleteFuelRow.validation_issues.includes('Expense amount is zero while other row values are present'));
+
+      const execute = async () => fetch(`http://127.0.0.1:${port}/api/imports/execute`, {
+        method: 'POST',
+        headers: { ...headers, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          data_type: 'daily_expenses',
+          filename: 'KAIZEMA Daily Diary - June - July.xlsx',
+          rows,
+          workbook_key: workbook.workbook_key,
+          source_sheet: 'Expense',
+          duplicate_action: 'skip',
+        }),
+      });
+      const imported = await execute();
+      assert.equal(imported.status, 200);
+      const importedSummary = await imported.json();
+      assert.deepEqual({
+        records_imported: importedSummary.records_imported,
+        records_replaced: importedSummary.records_replaced,
+        records_skipped: importedSummary.records_skipped,
+        records_attention: importedSummary.records_attention,
+      }, {
+        records_imported: 2,
+        records_replaced: 0,
+        records_skipped: 1,
+        records_attention: 1,
+      });
+      assert.equal(fake._tables.daily_expenses.length, 3);
+      assert.equal(fake._tables.daily_expenses[1].work_date, '2026-06-29');
+      assert.equal(fake._tables.daily_expenses[1].amount, 1785);
+      assert.equal(fake._tables.daily_expenses[2].work_date, '2026-06-30');
+      assert.equal(fake._tables.daily_expenses[2].amount, 2000);
+      assert.equal(fake._tables.daily_expenses[0].work_date, '2026-12-18');
+      assert.equal(fake._tables.daily_expenses[0].description, 'Existing December fuel');
+      assert.equal(fake._tables.daily_expenses[0].import_source_key, null);
+      assert.match(fake._tables.daily_expenses[1].import_source_key, /^[a-f0-9]{64}$/);
+
+      const retried = await execute();
+      assert.equal(retried.status, 200);
+      assert.equal((await retried.json()).records_imported, 0);
+      assert.equal(fake._tables.daily_expenses.length, 3);
+
+      const history = await fetch(`http://127.0.0.1:${port}/api/imports/history`, { headers });
+      assert.equal(history.status, 403);
+      const adminHistory = await fetch(`http://127.0.0.1:${port}/api/imports/history`, {
+        headers: { Authorization: `Bearer ${await signToken({ id: 1, username: 'CEO', role: 'admin' })}` },
+      });
+      assert.equal(adminHistory.status, 200);
+      const historyRows = await adminHistory.json();
+      assert.equal(historyRows[0].import_type, 'daily_expenses');
+      assert.equal(historyRows[0].records_imported, 2);
     });
   });
 });

@@ -1,5 +1,6 @@
 const express = require('express');
 const multer = require('multer');
+const crypto = require('crypto');
 const XLSX = require('@e965/xlsx');
 const { requireAuth, requireAdmin } = require('../api/middleware/auth');
 const { getServiceClient } = require('../api/middleware/serviceClient');
@@ -14,6 +15,15 @@ const PREVIEW_PAGE_SIZE = 200;
 const INSERT_BATCH_SIZE = 100;
 const MAX_WORKBOOK_JSON_SIZE = 3 * 1024 * 1024;
 const IMPORT_FIELDS = ['date', 'produced', 'sold', 'issues', 'notes'];
+const EXPENSE_CATEGORIES = new Set([
+  'Fuel',
+  'Water supply',
+  'Vehicle damage and repairs',
+  'Vehicle maintenance',
+  'Transportation',
+  'Electricity',
+  'Other expenses',
+]);
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -119,6 +129,50 @@ function normalizeRows(input, notesMapped) {
   });
 }
 
+function parseAmount(value) {
+  if (value == null || String(value).trim() === '') return null;
+  const normalized = typeof value === 'string' ? value.trim().replace(/,/g, '') : value;
+  const parsed = Number(normalized);
+  return Number.isFinite(parsed) && parsed >= 0 ? Math.round(parsed * 100) / 100 : null;
+}
+
+function normalizeExpenseRows(input, workbookKey, sheetName) {
+  if (!Array.isArray(input) || input.length > MAX_IMPORT_ROWS) return null;
+  if (!/^[a-f0-9]{64}$/i.test(String(workbookKey || ''))) return null;
+  return input.map((row, index) => {
+    const source = row && typeof row === 'object' ? row : {};
+    const workDate = typeof source.date === 'string' ? source.date.trim() : '';
+    const description = source.description == null ? '' : String(source.description).trim();
+    const amount = parseAmount(source.amount);
+    const category = String(source.category || '').trim();
+    const hasOtherData = source.has_other_data === true;
+    const issues = [];
+    if (!isValidDate(workDate)) issues.push('Missing or invalid expense date');
+    if (!description && (amount !== 0 || hasOtherData)) issues.push('Missing expense description');
+    if (amount == null) issues.push('Missing or invalid expense amount');
+    if (amount === 0 && hasOtherData) issues.push('Expense amount is zero while other row values are present');
+    if (!EXPENSE_CATEGORIES.has(category)) issues.push('Choose a valid expense category');
+    const rowNumber = Number.isSafeInteger(Number(source.row_number)) && Number(source.row_number) > 0
+      ? Number(source.row_number)
+      : index + 1;
+    const empty = isValidDate(workDate) && !description && amount === 0 && !hasOtherData;
+    const sourceKey = crypto.createHash('sha256')
+      .update(`${workbookKey}:${String(sheetName || '').slice(0, 255)}:${rowNumber}`)
+      .digest('hex');
+    return {
+      row_number: rowNumber,
+      date: workDate,
+      description,
+      amount,
+      category,
+      has_other_data: hasOtherData,
+      import_source_key: sourceKey,
+      validation_issues: empty ? [] : issues,
+      status: empty ? 'empty' : issues.length ? 'needs_attention' : 'ready',
+    };
+  });
+}
+
 async function classifyRows(client, rows, notesMapped) {
   const normalized = normalizeRows(rows, notesMapped);
   if (!normalized) return { error: 'Provide between 1 and 2000 spreadsheet rows' };
@@ -156,6 +210,138 @@ async function classifyRows(client, rows, notesMapped) {
   return { rows: normalized };
 }
 
+async function classifyExpenseRows(client, rows, workbookKey, sheetName) {
+  const normalized = normalizeExpenseRows(rows, workbookKey, sheetName);
+  if (!normalized) return { error: 'Provide between 1 and 2000 expense rows and a valid workbook key' };
+  const validRows = normalized.filter(row => row.status === 'ready');
+  const keys = [...new Set(validRows.map(row => row.import_source_key))];
+  const existing = new Set();
+  for (let offset = 0; offset < keys.length; offset += PREVIEW_PAGE_SIZE) {
+    const page = keys.slice(offset, offset + PREVIEW_PAGE_SIZE);
+    const { data, error } = await client.from('daily_expenses')
+      .select('import_source_key')
+      .in('import_source_key', page);
+    if (error) return { error: error.message };
+    (data || []).forEach(row => existing.add(row.import_source_key));
+  }
+  normalized.forEach(row => {
+    if (row.status === 'ready' && existing.has(row.import_source_key)) {
+      row.status = 'duplicate_existing';
+    }
+  });
+  return { rows: normalized };
+}
+
+async function executeExpenseImport(req, res, body, client, filename) {
+  const result = await classifyExpenseRows(client, body.rows, body.workbook_key, body.source_sheet);
+  if (result.error) {
+    const invalidRequest = result.error.startsWith('Provide between 1 and 2000 expense rows');
+    return res.status(invalidRequest ? 400 : 500).json({ error: result.error });
+  }
+  const rows = result.rows;
+  const attentionRows = rows.filter(row => row.status === 'needs_attention');
+  const duplicateRows = rows.filter(row => row.status === 'duplicate_existing');
+  const emptyRows = rows.filter(row => row.status === 'empty');
+  const newRows = rows.filter(row => row.status === 'ready');
+  const historyInsert = await client.from('record_imports').insert([{
+    original_filename: filename,
+    imported_by: req.user.id,
+    import_type: 'daily_expenses',
+    status: 'processing',
+    details: [],
+  }]).select('id').single();
+  if (historyInsert.error) return res.status(500).json({ error: historyInsert.error.message });
+
+  const historyId = historyInsert.data.id;
+  let imported = 0;
+  let skipped = duplicateRows.length + emptyRows.length;
+  let attention = attentionRows.length;
+  const details = [];
+  attentionRows.forEach(row => details.push({
+    type: 'daily_expense',
+    row_number: row.row_number,
+    result: 'needs_attention',
+    reasons: row.validation_issues,
+  }));
+  duplicateRows.forEach(row => details.push({
+    type: 'daily_expense',
+    row_number: row.row_number,
+    date: row.date,
+    result: 'skipped_duplicate',
+  }));
+  emptyRows.forEach(row => details.push({
+    type: 'daily_expense',
+    row_number: row.row_number,
+    date: row.date,
+    result: 'skipped_empty',
+  }));
+
+  const makeExpense = row => ({
+    work_date: row.date,
+    category: row.category,
+    description: row.description,
+    amount: row.amount,
+    created_by: req.user.id,
+    import_source_key: row.import_source_key,
+  });
+  for (let offset = 0; offset < newRows.length; offset += INSERT_BATCH_SIZE) {
+    const batch = newRows.slice(offset, offset + INSERT_BATCH_SIZE);
+    const { error } = await client.from('daily_expenses').insert(batch.map(makeExpense));
+    if (!error) {
+      imported += batch.length;
+      continue;
+    }
+    if (error.code === '23505') {
+      for (const row of batch) {
+        const { error: rowError } = await client.from('daily_expenses').insert([makeExpense(row)]);
+        if (!rowError) {
+          imported++;
+        } else if (rowError.code === '23505') {
+          skipped++;
+          details.push({ type: 'daily_expense', row_number: row.row_number, date: row.date, result: 'skipped_duplicate' });
+        } else {
+          attention++;
+          details.push({
+            type: 'daily_expense',
+            row_number: row.row_number,
+            date: row.date,
+            result: 'write_failed',
+            reason: rowError.message,
+          });
+        }
+      }
+      continue;
+    }
+    batch.forEach(row => details.push({
+      type: 'daily_expense',
+      row_number: row.row_number,
+      date: row.date,
+      result: 'write_failed',
+      reason: error.message,
+    }));
+    attention += batch.length;
+  }
+
+  const summary = {
+    records_imported: imported,
+    records_skipped: skipped,
+    records_attention: attention,
+    records_replaced: 0,
+  };
+  const status = summary.records_attention || summary.records_skipped ? 'partial' : 'complete';
+  const { error: historyError } = await client.from('record_imports')
+    .update({ ...summary, status, details: details.slice(0, 500) })
+    .eq('id', historyId);
+  if (historyError) {
+    return res.status(500).json({
+      error: `Expenses were processed, but import history could not be updated: ${historyError.message}`,
+      import_id: historyId,
+      ...summary,
+    });
+  }
+  res.json({ ok: true, import_id: historyId, status, ...summary, details: details.slice(0, 500) });
+}
+
 router.get('/imports/access', requireAuth, resolveImportUser, (req, res) => {
   const user = req.importUser;
   res.json({
@@ -168,6 +354,7 @@ router.post('/imports/inspect', requireAuth, requireImportAccess, receiveWorkboo
   const extension = req.file.originalname.toLowerCase().split('.').pop();
   if (!['xls', 'xlsx'].includes(extension)) return res.status(400).json({ error: 'Choose an .xlsx or .xls workbook' });
   try {
+    const workbookKey = crypto.createHash('sha256').update(req.file.buffer).digest('hex');
     const workbook = XLSX.read(req.file.buffer, { type: 'buffer', cellDates: true, dense: true });
     if (!workbook.SheetNames.length || workbook.SheetNames.length > MAX_WORKSHEETS) {
       return res.status(400).json({ error: `Workbook must contain between 1 and ${MAX_WORKSHEETS} worksheets` });
@@ -191,6 +378,7 @@ router.post('/imports/inspect', requireAuth, requireImportAccess, receiveWorkboo
     }
     res.json({
       filename: req.file.originalname.slice(0, 255),
+      workbook_key: workbookKey,
       sheets,
       maximum_rows: MAX_IMPORT_ROWS,
     });
@@ -201,8 +389,19 @@ router.post('/imports/inspect', requireAuth, requireImportAccess, receiveWorkboo
 
 router.post('/imports/preview', requireAuth, requireImportAccess, async (req, res) => {
   const body = req.body || {};
+  if (body.data_type && !['daily_records', 'daily_expenses'].includes(body.data_type)) {
+    return res.status(400).json({ error: 'Choose a supported import data type' });
+  }
   const client = getClient(res);
   if (!client) return;
+  if (body.data_type === 'daily_expenses') {
+    const result = await classifyExpenseRows(client, body.rows, body.workbook_key, body.source_sheet);
+    if (result.error) {
+      const invalidRequest = result.error.startsWith('Provide between 1 and 2000 expense rows');
+      return res.status(invalidRequest ? 400 : 500).json({ error: result.error });
+    }
+    return res.json({ rows: result.rows });
+  }
   const result = await classifyRows(client, body.rows, body.notes_mapped === true);
   if (result.error) {
     const status = result.error === 'Provide between 1 and 2000 spreadsheet rows' ? 400 : 500;
@@ -213,6 +412,9 @@ router.post('/imports/preview', requireAuth, requireImportAccess, async (req, re
 
 router.post('/imports/execute', requireAuth, requireImportAccess, async (req, res) => {
   const body = req.body || {};
+  if (body.data_type && !['daily_records', 'daily_expenses'].includes(body.data_type)) {
+    return res.status(400).json({ error: 'Choose a supported import data type' });
+  }
   const filename = String(body.filename || '').trim().slice(0, 255);
   if (!filename || !/\.(xlsx|xls)$/i.test(filename)) {
     return res.status(400).json({ error: 'A valid .xlsx or .xls filename is required' });
@@ -227,6 +429,9 @@ router.post('/imports/execute', requireAuth, requireImportAccess, async (req, re
 
   const client = getClient(res);
   if (!client) return;
+  if (body.data_type === 'daily_expenses') {
+    return await executeExpenseImport(req, res, body, client, filename);
+  }
   const result = await classifyRows(client, body.rows, body.notes_mapped === true);
   if (result.error) {
     const status = result.error === 'Provide between 1 and 2000 spreadsheet rows' ? 400 : 500;
@@ -241,6 +446,7 @@ router.post('/imports/execute', requireAuth, requireImportAccess, async (req, re
   const historyInsert = await client.from('record_imports').insert([{
     original_filename: filename,
     imported_by: req.user.id,
+    import_type: 'daily_records',
     status: 'processing',
     details: [],
   }]).select('id').single();
@@ -344,7 +550,7 @@ router.get('/imports/history', requireAuth, requireAdmin, async (req, res) => {
   const client = getClient(res);
   if (!client) return;
   const { data, error } = await client.from('record_imports')
-    .select('id, original_filename, imported_at, imported_by, records_imported, records_skipped, records_attention, records_replaced, status, details')
+    .select('id, original_filename, import_type, imported_at, imported_by, records_imported, records_skipped, records_attention, records_replaced, status, details')
     .order('imported_at', { ascending: false })
     .limit(100);
   if (error) return res.status(500).json({ error: error.message });

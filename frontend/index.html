@@ -418,8 +418,15 @@
     <div id="viewImports" class="tab-view" style="display:none;">
       <div class="section-title"><span>HISTORICAL DATA IMPORT</span><span class="line"></span></div>
       <div class="panel report-builder">
-        <p class="form-note">Upload a workbook and Kaizema will detect the likely worksheet, header row, and matching columns, then prepare a preview. Review every row before saving; existing dates are skipped by default.</p>
+        <p class="form-note">Upload a workbook and choose whether it contains daily manufacturing records or dated expenses. Kaizema detects likely worksheets and columns; review every row before saving. Unsupported or incomplete data is flagged, never guessed.</p>
         <div class="form-grid">
+          <div class="full">
+            <label for="importDataType">Data to import</label>
+            <select id="importDataType" onchange="setImportDataType(this.value)">
+              <option value="daily_records">Daily manufacturing records</option>
+              <option value="daily_expenses">Dated expenses (including fuel logs)</option>
+            </select>
+          </div>
           <div class="full">
             <label for="historicalWorkbook">Excel workbook (.xlsx or .xls)</label>
             <input id="historicalWorkbook" type="file" accept=".xlsx,.xls" onchange="inspectHistoricalWorkbook(this.files[0])">
@@ -442,6 +449,9 @@
               <label for="importHeaderRow">Header row number</label>
               <input id="importHeaderRow" type="number" min="1" value="1">
             </div>
+            <div class="full" id="importExpenseNote" style="display:none;">
+              <p class="form-note">Expense rows are saved in the existing Daily Expenses ledger and appear in reports. Categories are suggested from each description and can be changed row by row. Project costs, supplier logs, debtors, and unsupported sheets are not imported.</p>
+            </div>
             <div class="full">
               <button type="button" class="tool-btn" onclick="loadImportColumnMapping()">Load columns</button>
             </div>
@@ -463,7 +473,7 @@
           </div>
           <div class="table-wrap" style="margin-top:12px;">
             <table class="import-preview-table">
-              <thead><tr><th>Excel row</th><th>Manufacturing date</th><th>Produced</th><th>Sold</th><th>Issues</th><th>Notes</th><th>Validation / conflict</th></tr></thead>
+              <thead><tr id="importPreviewHeaders"></tr></thead>
               <tbody id="importPreviewRows"></tbody>
             </table>
           </div>
@@ -476,7 +486,7 @@
         <div class="section-title"><span>HISTORICAL IMPORT HISTORY</span><span class="line"></span></div>
         <div class="table-wrap">
           <table>
-            <thead><tr><th>Workbook</th><th>Imported</th><th>User</th><th>Imported</th><th>Skipped</th><th>Attention</th><th>Replaced</th><th>Status</th></tr></thead>
+            <thead><tr><th>Workbook</th><th>Type</th><th>Imported</th><th>User</th><th>Rows imported</th><th>Skipped</th><th>Attention</th><th>Replaced</th><th>Status</th></tr></thead>
             <tbody id="importHistoryRows"></tbody>
           </table>
         </div>
@@ -512,6 +522,6 @@
   </div>
 </div>
 
-<script src="app.js?v=3.4"></script>
+<script src="app.js?v=3.5"></script>
 </body>
 </html>
