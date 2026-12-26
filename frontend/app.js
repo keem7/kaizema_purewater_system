@@ -645,6 +645,40 @@ function reportRows(data, category) {
     row.work_date, row.employee_name || '', row.position || '', reportTime(row.clock_in_at),
     row.clock_out_at ? reportTime(row.clock_out_at) : 'Still working', Number(row.working_hours || 0).toFixed(2),
   ]);
+  const importedLedgers = {
+    stock_entries: {
+      title: 'Historical Stock Movements',
+      source: data.stock_entries || [],
+      labels: OPERATIONAL_IMPORT_FIELD_LABELS.stock,
+    },
+    production_entries: {
+      title: 'Historical Production Worksheet',
+      source: data.production_entries || [],
+      labels: OPERATIONAL_IMPORT_FIELD_LABELS.production,
+    },
+    sales_entries: {
+      title: 'Historical Sales Worksheet',
+      source: data.sales_entries || [],
+      labels: OPERATIONAL_IMPORT_FIELD_LABELS.sales,
+    },
+    trip_system_entries: {
+      title: 'Historical Trip System Worksheet',
+      source: data.trip_system_entries || [],
+      labels: OPERATIONAL_IMPORT_FIELD_LABELS.trip_system,
+    },
+  };
+  if (importedLedgers[category]) {
+    const ledger = importedLedgers[category];
+    const fields = Object.keys(ledger.labels).filter(field => field !== 'date');
+    return {
+      title: ledger.title,
+      columns: ['Date', ...fields.map(field => ledger.labels[field])],
+      rows: ledger.source.map(row => [
+        row.work_date,
+        ...fields.map(field => row.entry_data && row.entry_data[field] != null ? row.entry_data[field] : ''),
+      ]),
+    };
+  }
   if (category === 'production') return { title: 'Production Records', columns: productionColumns, rows: production };
   if (category === 'distribution') return { title: 'Distribution Trips', columns: tripColumns, rows: trips };
   if (category === 'bundles') return { title: 'Bundles Sold and Returned', columns: ['Date', 'Vehicle', 'Driver', 'Trip', 'Bundles loaded', 'Bundles sold', 'Bundles returned'], rows: trips.map(row => [row[0], row[1], row[2], row[3], row[5], row[6], row[7]]) };
@@ -706,6 +740,26 @@ function reportSummaryMetrics(report, categories) {
     add('Distribution revenue', report.totals.distribution_revenue, 'money');
   }
   if (includes('daily_expenses')) add('Daily expenses', report.totals.expenses, 'money');
+  if (selected.has('stock_entries')) {
+    add('Historical stock entries', report.totals.stock_entries);
+    add('Stock quantity in', report.totals.stock_quantity_in);
+    add('Stock quantity used', report.totals.stock_quantity_used);
+    add('Stock total cost', report.totals.stock_total_cost, 'money');
+  }
+  if (selected.has('production_entries')) {
+    add('Historical production entries', report.totals.production_sheet_entries);
+    add('Historical quantity produced', report.totals.production_sheet_quantity);
+    add('Historical supply to sales', report.totals.production_sheet_supply);
+  }
+  if (selected.has('sales_entries')) {
+    add('Historical sales entries', report.totals.sales_sheet_entries);
+    add('Historical sales amount', report.totals.sales_sheet_amount, 'money');
+  }
+  if (selected.has('trip_system_entries')) {
+    add('Historical Trip System entries', report.totals.trip_system_entries);
+    add('Historical Trip System bundles', report.totals.trip_system_bundles);
+    add('Historical Trip System revenue', report.totals.trip_system_revenue, 'money');
+  }
   if (includes('fuel_expenses')) add('Fuel expenses', report.totals.fuel_expenses, 'money');
   if (includes('water_expenses')) add('Water supply expenses', report.totals.water_expenses, 'money');
   if (includes('repairs')) add('Vehicle repairs', report.totals.repair_expenses, 'money');
@@ -855,7 +909,10 @@ function reportExcelSheets(report, categories) {
   const sessionRows = report.sessions || [];
   const add = (name, headers, rows) => sheets.push({ name, rows: [headers, ...rows] });
   categories.filter(category => category !== 'complete').forEach(category => {
-    if (category === 'production') {
+    if (['stock_entries', 'production_entries', 'sales_entries', 'trip_system_entries'].includes(category)) {
+      const section = reportRows(report, category);
+      add(section.title.slice(0, 31), section.columns, section.rows);
+    } else if (category === 'production') {
       add('Production', ['Date', 'Produced', 'Sold', 'Issues', 'Revenue (NLE)', 'Notes'], records.map(row => [
         row.date, Number(row.produced || 0), Number(row.sold || 0), Number(row.issues || 0), Number(row.revenue || 0), row.notes || '',
       ]));
@@ -1309,6 +1366,67 @@ const EXPENSE_IMPORT_FIELD_LABELS = {
   description: 'Description (required)',
   amount: 'Amount (required)',
 };
+const OPERATIONAL_IMPORT_FIELD_LABELS = {
+  stock: {
+    date: 'Stock date (required)',
+    item: 'Item (required)',
+    quantity_in: 'Quantity in',
+    quantity_used: 'Quantity used',
+    used_date: 'Date used',
+    balance: 'Balance',
+    unit_cost: 'Unit cost',
+    total_cost: 'Total cost',
+  },
+  production: {
+    date: 'Production date (required)',
+    description: 'Description',
+    quantity: 'Quantity produced',
+    total: 'Total inventory',
+    supply_to_sales: 'Supply to sales',
+    balance: 'Balance',
+  },
+  sales: {
+    date: 'Sales date (required)',
+    description: 'Description',
+    receipt: 'Receipt',
+    inventory: 'Inventory',
+    total: 'Total',
+    supply: 'Supply',
+    unit_cost: 'Unit cost',
+    stock_balance: 'Stock balance',
+    total_amount: 'Total amount',
+    food_toll_gate: 'Food and toll gate',
+    b_sales: 'B sales / net sales',
+  },
+  trip_system: {
+    date: 'Trip date (required)',
+    trip_1: 'Trip 1',
+    trip_2: 'Trip 2',
+    trip_3: 'Trip 3',
+    trip_4: 'Trip 4',
+    trip_5: 'Trip 5',
+    total_trips: 'Total trip count',
+    bundles_per_day: 'Bundles per day',
+    unit_cost: 'Unit cost',
+    total_revenue: 'Total revenue',
+    cost_per_trip: 'Cost per trip',
+    trip_cost_per_day: 'Trip cost per day',
+    food_toll: 'Food and toll',
+    price_cost_per_bundle: 'Plastic cost per bundle',
+    operator_cost_per_bundle: 'Operator cost per bundle',
+    water_cost_per_bundle: 'Water cost per bundle',
+    operator_cost_per_day: 'Operator cost per day',
+    vehicle_fuel_per_trip: 'Vehicle fuel per trip',
+    vehicle_fuel_cost_per_trip: 'Vehicle fuel cost per trip',
+    vehicle_fuel_total_cost: 'Vehicle fuel total cost',
+    generator_fuel_cost: 'Generator fuel cost',
+    consumable_cost_per_day: 'Consumable cost per day',
+    breakage_cost: 'Breakage cost',
+    stipend: 'Stipend',
+    total_cost: 'Total cost',
+    total_profit: 'Total profit / loss',
+  },
+};
 const IMPORT_HEADER_ALIASES = {
   date: ['manufacturing date', 'manufacture date', 'production date', 'date of production', 'record date', 'work date', 'date', 'day'],
   produced: ['bundles produced', 'produced bundles', 'quantity produced', 'qty produced', 'production quantity', 'total production', 'units produced', 'made units', 'produced', 'production', 'manufactured', 'output', 'made'],
@@ -1321,6 +1439,67 @@ const EXPENSE_IMPORT_HEADER_ALIASES = {
   description: ['expense description', 'description', 'details', 'item', 'particulars', 'expense'],
   amount: ['total le', 'total amount', 'amount paid', 'amount', 'total', 'cost', 'value'],
 };
+const OPERATIONAL_IMPORT_HEADER_ALIASES = {
+  stock: {
+    date: IMPORT_HEADER_ALIASES.date,
+    item: ['item', 'stock item', 'description', 'particulars'],
+    quantity_in: ['qty in', 'quantity in', 'quantity received', 'received'],
+    quantity_used: ['qty used', 'quantity used', 'used quantity', 'quantity issued'],
+    used_date: ['date of used', 'date used', 'used date'],
+    balance: ['balance', 'closing balance', 'stock balance'],
+    unit_cost: ['unit cost', 'cost per unit'],
+    total_cost: ['t cost', 'total cost', 'cost total'],
+  },
+  production: {
+    date: IMPORT_HEADER_ALIASES.date,
+    description: ['description', 'particulars', 'item'],
+    quantity: ['qty', 'quantity', 'quantity produced', 'production quantity'],
+    total: ['total', 'total inventory', 'cumulative total'],
+    supply_to_sales: ['supply to sales', 'supply', 'quantity supplied', 'sales supply'],
+    balance: ['balance', 'closing balance', 'stock balance'],
+  },
+  sales: {
+    date: IMPORT_HEADER_ALIASES.date,
+    description: ['description', 'particulars', 'item'],
+    receipt: ['receipt', 'received', 'quantity received'],
+    inventory: ['inventory', 'opening inventory'],
+    total: ['total', 'total inventory'],
+    supply: ['supply', 'quantity supplied', 'quantity sold'],
+    unit_cost: ['unit cost', 'price per unit'],
+    stock_balance: ['stock balance', 'closing stock'],
+    total_amount: ['total le', 'total amount', 'sales amount', 'revenue'],
+    food_toll_gate: ['food t gate', 'food toll gate', 'food and toll', 't gate'],
+    b_sales: ['b sales', 'net sales', 'sales after expenses'],
+  },
+  trip_system: {
+    date: IMPORT_HEADER_ALIASES.date,
+    trip_1: ['1 trip', 'trip 1', '1st trip'],
+    trip_2: ['2 trip', 'trip 2', '2nd trip'],
+    trip_3: ['3 trip', 'trip 3', '3rd trip'],
+    trip_4: ['4 trip', 'trip 4', '4th trip'],
+    trip_5: ['5 trip', 'trip 5', '5th trip'],
+    total_trips: ['t trip', 'total trips', 'trip count'],
+    bundles_per_day: ['tbundles day', 't bundles day', 'bundles day', 'bundles per day'],
+    unit_cost: ['unit cost', 'price per bundle'],
+    total_revenue: ['t revenue', 'total revenue', 'revenue'],
+    cost_per_trip: ['cost trip', 'cost per trip'],
+    trip_cost_per_day: ['tc day', 'trip cost day', 'trip cost per day'],
+    food_toll: ['food toll', 'food t gate', 'food and toll'],
+    price_cost_per_bundle: ['pc bun', 'plastic cost bundle', 'plastic cost per bundle'],
+    operator_cost_per_bundle: ['oc bun', 'operator cost bundle', 'operator cost per bundle'],
+    water_cost_per_bundle: ['wc bun', 'water cost bundle', 'water cost per bundle'],
+    operator_cost_per_day: ['opc day', 'operator cost day', 'operator cost per day'],
+    vehicle_fuel_per_trip: ['vfuel trip', 'vehicle fuel trip', 'vehicle fuel per trip'],
+    vehicle_fuel_cost_per_trip: ['vfc trip', 'vehicle fuel cost trip', 'vehicle fuel cost per trip'],
+    vehicle_fuel_total_cost: ['vft cost', 'vehicle fuel total cost'],
+    generator_fuel_cost: ['gfuel cost', 'generator fuel cost'],
+    consumable_cost_per_day: ['cons cost day', 'consumable cost day', 'consumable cost per day'],
+    breakage_cost: ['breakage cost', 'breakage'],
+    stipend: ['stipen', 'stipend'],
+    total_cost: ['t cost', 'total cost'],
+    total_profit: ['t profit', 'total profit', 'profit loss'],
+  },
+};
 const EXPENSE_CATEGORY_OPTIONS = [
   'Fuel',
   'Water supply',
@@ -1332,11 +1511,13 @@ const EXPENSE_CATEGORY_OPTIONS = [
 ];
 
 function importFieldLabels(dataType = IMPORT_DATA_TYPE) {
-  return dataType === 'daily_expenses' ? EXPENSE_IMPORT_FIELD_LABELS : IMPORT_FIELD_LABELS;
+  return OPERATIONAL_IMPORT_FIELD_LABELS[dataType] ||
+    (dataType === 'daily_expenses' ? EXPENSE_IMPORT_FIELD_LABELS : IMPORT_FIELD_LABELS);
 }
 
 function importHeaderAliases(dataType = IMPORT_DATA_TYPE, sheetName = '') {
   if (dataType === 'daily_expenses') return EXPENSE_IMPORT_HEADER_ALIASES;
+  if (OPERATIONAL_IMPORT_HEADER_ALIASES[dataType]) return OPERATIONAL_IMPORT_HEADER_ALIASES[dataType];
   const aliases = { ...IMPORT_HEADER_ALIASES };
   const normalizedSheetName = normalizeImportHeader(sheetName);
   if (normalizedSheetName === 'production') {
@@ -1392,6 +1573,13 @@ function mapImportHeaders(headers, dataType = IMPORT_DATA_TYPE, sheetName = '') 
   return mapping;
 }
 
+function importRequiredFields(dataType = IMPORT_DATA_TYPE) {
+  if (dataType === 'daily_expenses') return ['date', 'description', 'amount'];
+  if (dataType === 'stock') return ['date', 'item'];
+  if (OPERATIONAL_IMPORT_FIELD_LABELS[dataType]) return ['date'];
+  return ['date', 'produced', 'sold', 'issues'];
+}
+
 function detectImportLayout(sheet, dataType = IMPORT_DATA_TYPE) {
   if (!sheet || !Array.isArray(sheet.rows)) return null;
   const maxHeaderRows = Math.min(sheet.rows.length, 30);
@@ -1400,7 +1588,7 @@ function detectImportLayout(sheet, dataType = IMPORT_DATA_TYPE) {
     const headers = sheet.rows[index] || [];
     if (!Array.isArray(headers) || !headers.some(value => normalizeImportHeader(value))) continue;
     const mapping = mapImportHeaders(headers, dataType, sheet.name);
-    const requiredFields = dataType === 'daily_expenses' ? ['date', 'description', 'amount'] : ['date', 'produced', 'sold', 'issues'];
+    const requiredFields = importRequiredFields(dataType);
     const requiredMatches = requiredFields.filter(field => mapping[field] != null).length;
     const mappedFields = Object.keys(mapping).length;
     const dataRows = sheet.rows.slice(index + 1, index + 4)
@@ -1438,10 +1626,12 @@ function importSheet() {
 }
 
 function setImportDataType(dataType) {
-  if (!['daily_records', 'daily_expenses'].includes(dataType)) return;
+  if (!['daily_records', 'daily_expenses', ...Object.keys(OPERATIONAL_IMPORT_FIELD_LABELS)].includes(dataType)) return;
   IMPORT_DATA_TYPE = dataType;
   document.getElementById('importExpenseNote').style.display = dataType === 'daily_expenses' ? 'block' : 'none';
-  document.getElementById('importDuplicateAction').disabled = dataType === 'daily_expenses';
+  document.getElementById('importOperationalNote').style.display =
+    OPERATIONAL_IMPORT_FIELD_LABELS[dataType] ? 'block' : 'none';
+  document.getElementById('importDuplicateAction').disabled = dataType !== 'daily_records';
   document.getElementById('importDuplicateAction').value = 'skip';
   if (IMPORT_WORKBOOK) renderImportMapping(true);
 }
@@ -1546,9 +1736,7 @@ function loadImportColumnMapping(suggestedMapping) {
       </table>
     </div>`;
   syncImportMappingOptions();
-  const requiredFields = IMPORT_DATA_TYPE === 'daily_expenses'
-    ? ['date', 'description', 'amount']
-    : ['date', 'produced', 'sold', 'issues'];
+  const requiredFields = importRequiredFields(IMPORT_DATA_TYPE);
   const requiredMatches = requiredFields.filter(field => mapping[field] != null).length;
   if (mapping.date != null) {
     document.getElementById('importStatus').textContent =
@@ -1642,9 +1830,12 @@ function buildMappedImportRows() {
   const rows = [];
   sheet.rows.forEach((source, index) => {
     if (index <= headerIndex || !Array.isArray(source)) return;
-    if (!source.some(value =>
-      value != null && String(value).trim() !== '' && !(typeof value === 'number' && value === 0))) return;
     const getValue = field => indexes[field] == null ? null : source[indexes[field]];
+    const mappedValues = Object.values(indexes)
+      .filter(columnIndex => columnIndex != null)
+      .map(columnIndex => source[columnIndex]);
+    if (!mappedValues.some(value =>
+      value != null && String(value).trim() !== '' && !(typeof value === 'number' && value === 0))) return;
     const row = { row_number: index + 1, date: excelCellDateToIso(getValue('date')) };
     if (IMPORT_DATA_TYPE === 'daily_expenses') {
       const description = getValue('description');
@@ -1655,6 +1846,14 @@ function buildMappedImportRows() {
       row.has_other_data = source.some((value, columnIndex) =>
         !mappedColumns.has(columnIndex) && value != null && String(value).trim() !== '' &&
         !(typeof value === 'number' && value === 0));
+    } else if (OPERATIONAL_IMPORT_FIELD_LABELS[IMPORT_DATA_TYPE]) {
+      row.fields = {};
+      Object.keys(labels).filter(field => field !== 'date').forEach(field => {
+        const value = getValue(field);
+        row.fields[field] = field === 'used_date'
+          ? excelCellDateToIso(value)
+          : value;
+      });
     } else {
       row.produced = getValue('produced');
       row.sold = getValue('sold');
@@ -1689,6 +1888,17 @@ function collectEditedImportRows() {
         has_other_data: tr.getAttribute('data-has-other-data') === 'true',
       };
     }
+    if (OPERATIONAL_IMPORT_FIELD_LABELS[IMPORT_DATA_TYPE]) {
+      const fields = {};
+      Object.keys(OPERATIONAL_IMPORT_FIELD_LABELS[IMPORT_DATA_TYPE])
+        .filter(field => field !== 'date')
+        .forEach(field => { fields[field] = value(field); });
+      return {
+        row_number: Number(tr.getAttribute('data-row-number')),
+        date: value('date'),
+        fields,
+      };
+    }
     return {
       row_number: Number(tr.getAttribute('data-row-number')),
       date: value('date'),
@@ -1711,7 +1921,7 @@ function importStatusText(row) {
   if (row.status === 'empty') return 'No expense details; skipped';
   if (row.status === 'ready') return 'Ready to import';
   if (row.status === 'duplicate_existing') {
-    if (IMPORT_DATA_TYPE === 'daily_expenses') return 'Already imported from this workbook row';
+    if (IMPORT_DATA_TYPE !== 'daily_records') return 'Already imported from this workbook row';
     const existing = row.existing_record || {};
     return `Existing record: produced ${existing.produced}, sold ${existing.sold}, issues ${existing.issues}`;
   }
@@ -1729,6 +1939,8 @@ function renderImportPreview() {
   const empty = IMPORT_PREVIEW_ROWS.filter(row => row.status === 'empty').length;
   document.getElementById('importPreviewSummary').textContent = IMPORT_DATA_TYPE === 'daily_expenses'
     ? `${IMPORT_PREVIEW_ROWS.length} rows · ${ready} new expenses · ${conflicts} already imported · ${empty} empty rows skipped · ${attention} need attention`
+    : OPERATIONAL_IMPORT_FIELD_LABELS[IMPORT_DATA_TYPE]
+    ? `${IMPORT_PREVIEW_ROWS.length} rows · ${ready} new entries · ${conflicts} already imported · ${attention} need attention`
     : `${IMPORT_PREVIEW_ROWS.length} rows · ${ready} new · ${conflicts} existing-date conflicts · ${attention} need attention`;
   if (IMPORT_DATA_TYPE === 'daily_expenses') {
     headers.innerHTML = '<th>Excel row</th><th>Expense date</th><th>Description</th><th>Amount</th><th>Category</th><th>Validation / conflict</th>';
@@ -1742,6 +1954,32 @@ function renderImportPreview() {
         <td><input type="text" data-import-value="description" value="${escapeHtml(row.description || '')}" oninput="invalidateHistoricalPreview()"></td>
         <td><input type="number" min="0" step="0.01" data-import-value="amount" value="${row.amount == null ? '' : escapeHtml(row.amount)}" oninput="invalidateHistoricalPreview()"></td>
         <td><select data-import-value="category" onchange="invalidateHistoricalPreview()">${categoryOptions}</select></td>
+        <td>${escapeHtml(importStatusText(row))}</td>
+      </tr>`;
+    }).join('');
+  } else if (OPERATIONAL_IMPORT_FIELD_LABELS[IMPORT_DATA_TYPE]) {
+    const fields = Object.keys(OPERATIONAL_IMPORT_FIELD_LABELS[IMPORT_DATA_TYPE]).filter(field => field !== 'date');
+    const numberFields = new Set({
+      stock: ['quantity_in', 'quantity_used', 'balance', 'unit_cost', 'total_cost'],
+      production: ['quantity', 'total', 'supply_to_sales', 'balance'],
+      sales: ['receipt', 'inventory', 'total', 'supply', 'unit_cost', 'stock_balance', 'total_amount', 'food_toll_gate', 'b_sales'],
+      trip_system: Object.keys(OPERATIONAL_IMPORT_FIELD_LABELS.trip_system).filter(field => field !== 'date'),
+    }[IMPORT_DATA_TYPE]);
+    headers.innerHTML = `<th>Excel row</th><th>Record date</th>${fields.map(field =>
+      `<th>${escapeHtml(OPERATIONAL_IMPORT_FIELD_LABELS[IMPORT_DATA_TYPE][field])}</th>`).join('')}<th>Validation / duplicate</th>`;
+    host.innerHTML = IMPORT_PREVIEW_ROWS.map(row => {
+      const rowClass = row.status === 'ready' ? 'import-row-ready' : row.status === 'duplicate_existing' ? 'import-row-conflict' : 'import-row-attention';
+      const fieldCells = fields.map(field => {
+        const value = row.fields && row.fields[field] != null ? row.fields[field] : '';
+        const inputType = field === 'used_date' ? 'date' : numberFields.has(field) ? 'number' : 'text';
+        const step = numberFields.has(field) ? ' step="any"' : '';
+        const safeValue = inputType === 'date' && !validImportIsoDate(value) ? '' : value;
+        return `<td><input type="${inputType}"${step} data-import-value="${field}" value="${escapeHtml(safeValue)}" oninput="invalidateHistoricalPreview()"></td>`;
+      }).join('');
+      return `<tr class="${rowClass}" data-row-number="${row.row_number}">
+        <td class="mono-cell">${row.row_number}</td>
+        <td><input type="date" data-import-value="date" value="${validImportIsoDate(row.date) ? escapeHtml(row.date) : ''}" oninput="invalidateHistoricalPreview()"></td>
+        ${fieldCells}
         <td>${escapeHtml(importStatusText(row))}</td>
       </tr>`;
     }).join('');
@@ -1774,7 +2012,9 @@ async function inspectHistoricalWorkbook(file) {
   IMPORT_DATA_TYPE = document.getElementById('importDataType').value;
   document.getElementById('importExpenseNote').style.display =
     IMPORT_DATA_TYPE === 'daily_expenses' ? 'block' : 'none';
-  document.getElementById('importDuplicateAction').disabled = IMPORT_DATA_TYPE === 'daily_expenses';
+  document.getElementById('importOperationalNote').style.display =
+    OPERATIONAL_IMPORT_FIELD_LABELS[IMPORT_DATA_TYPE] ? 'block' : 'none';
+  document.getElementById('importDuplicateAction').disabled = IMPORT_DATA_TYPE !== 'daily_records';
   clearHistoricalPreview();
   IMPORT_SAVE_COMPLETED = false;
   IMPORT_WORKBOOK = null;
@@ -1831,6 +2071,8 @@ async function previewHistoricalImport() {
   progress.hidden = false;
   document.getElementById('importStatus').textContent = IMPORT_DATA_TYPE === 'daily_expenses'
     ? `Validating ${rows.length} expense rows against previous imports…`
+    : OPERATIONAL_IMPORT_FIELD_LABELS[IMPORT_DATA_TYPE]
+    ? `Validating ${rows.length} ${IMPORT_DATA_TYPE.replace(/_/g, ' ')} rows against previous imports…`
     : `Validating ${rows.length} spreadsheet rows against saved records…`;
   const controller = new AbortController();
   IMPORT_REQUEST_CONTROLLER = controller;
@@ -1840,7 +2082,7 @@ async function previewHistoricalImport() {
       data_type: IMPORT_DATA_TYPE,
       rows,
       notes_mapped: IMPORT_NOTES_MAPPED,
-      ...(IMPORT_DATA_TYPE === 'daily_expenses' ? {
+      ...(['daily_expenses', ...Object.keys(OPERATIONAL_IMPORT_FIELD_LABELS)].includes(IMPORT_DATA_TYPE) ? {
         workbook_key: IMPORT_WORKBOOK.workbook_key,
         source_sheet: importSheet().name,
       } : {}),
@@ -1875,7 +2117,9 @@ async function executeHistoricalImport() {
     : action === 'replace'
     ? ` This will explicitly replace ${conflicts} existing daily record(s).`
     : ` ${conflicts} existing date conflict(s) will be skipped.`;
-  const itemName = IMPORT_DATA_TYPE === 'daily_expenses' ? 'expense(s)' : 'record(s)';
+  const itemName = IMPORT_DATA_TYPE === 'daily_expenses'
+    ? 'expense(s)'
+    : OPERATIONAL_IMPORT_FIELD_LABELS[IMPORT_DATA_TYPE] ? 'entry(ies)' : 'record(s)';
   if (!confirm(`Import ${ready} new ${itemName}? ${attention} row(s) need attention and will not be imported.${replaceWarning}`)) return;
 
   const progress = document.getElementById('historicalImportProgress');
@@ -1897,7 +2141,7 @@ async function executeHistoricalImport() {
     body: JSON.stringify({
       filename: IMPORT_WORKBOOK.filename,
       data_type: IMPORT_DATA_TYPE,
-      ...(IMPORT_DATA_TYPE === 'daily_expenses' ? {
+      ...(['daily_expenses', ...Object.keys(OPERATIONAL_IMPORT_FIELD_LABELS)].includes(IMPORT_DATA_TYPE) ? {
         workbook_key: IMPORT_WORKBOOK.workbook_key,
         source_sheet: importSheet().name,
       } : {}),
@@ -1909,6 +2153,8 @@ async function executeHistoricalImport() {
           amount: row.amount,
           category: row.category,
           has_other_data: row.has_other_data,
+        } : OPERATIONAL_IMPORT_FIELD_LABELS[IMPORT_DATA_TYPE] ? {
+          fields: row.fields,
         } : {
           produced: row.produced,
           sold: row.sold,
@@ -1947,7 +2193,7 @@ async function executeHistoricalImport() {
     renderKPIs();
     renderChart();
     renderHistory();
-  } else {
+  } else if (IMPORT_DATA_TYPE === 'daily_expenses') {
     await loadDailyOperations();
   }
   if (CURRENT_ROLE === 'admin') await loadImportHistory();
@@ -1967,9 +2213,17 @@ async function loadImportHistory() {
   host.innerHTML = rows.map(entry => {
     const user = USERS.find(item => String(item.id) === String(entry.imported_by));
     const importedAt = entry.imported_at ? new Date(entry.imported_at).toLocaleString() : '';
+    const importTypeLabels = {
+      daily_records: 'Daily records',
+      daily_expenses: 'Daily expenses',
+      stock: 'Stock',
+      production: 'Production sheet',
+      sales: 'Sales sheet',
+      trip_system: 'Trip System',
+    };
     return `<tr>
       <td>${escapeHtml(entry.original_filename)}</td>
-      <td>${entry.import_type === 'daily_expenses' ? 'Daily expenses' : 'Daily records'}</td>
+      <td>${escapeHtml(importTypeLabels[entry.import_type] || entry.import_type)}</td>
       <td>${escapeHtml(importedAt)}</td>
       <td>${escapeHtml(user ? user.username : entry.imported_by || '—')}</td>
       <td>${fmt(entry.records_imported)}</td>

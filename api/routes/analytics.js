@@ -24,11 +24,15 @@ function getReportRange(query) {
 }
 
 async function loadReportData(client, from, to) {
-  const [records, trips, expenses, sessions] = await Promise.all([
+  const [records, trips, expenses, sessions, stockEntries, productionEntries, salesEntries, tripEntries] = await Promise.all([
     loadReportRows(client, 'records', 'date', from, to),
     loadReportRows(client, 'distribution_trips', 'work_date', from, to),
     loadReportRows(client, 'daily_expenses', 'work_date', from, to),
     loadReportRows(client, 'attendance_sessions', 'work_date', from, to),
+    loadReportRows(client, 'historical_stock_entries', 'work_date', from, to),
+    loadReportRows(client, 'historical_production_entries', 'work_date', from, to),
+    loadReportRows(client, 'historical_sales_entries', 'work_date', from, to),
+    loadReportRows(client, 'historical_trip_entries', 'work_date', from, to),
   ]);
   const now = Date.now();
   const timedSessions = sessions.map(session => {
@@ -52,6 +56,10 @@ async function loadReportData(client, from, to) {
     trips,
     expenses,
     sessions: timedSessions,
+    stock_entries: stockEntries,
+    production_entries: productionEntries,
+    sales_entries: salesEntries,
+    trip_system_entries: tripEntries,
     totals: {
       production_entries: records.length,
       bundles_produced: records.reduce((sum, record) => sum + Number(record.produced || 0), 0),
@@ -64,6 +72,18 @@ async function loadReportData(client, from, to) {
       bundles_returned: trips.reduce((sum, trip) => sum + Number(trip.bundles_returned || 0), 0),
       distribution_revenue: trips.reduce((sum, trip) => sum + Number(trip.revenue || 0), 0),
       expenses: expenseTotal(expenses),
+      stock_entries: stockEntries.length,
+      stock_quantity_in: stockEntries.reduce((sum, row) => sum + Number(row.entry_data.quantity_in || 0), 0),
+      stock_quantity_used: stockEntries.reduce((sum, row) => sum + Number(row.entry_data.quantity_used || 0), 0),
+      stock_total_cost: stockEntries.reduce((sum, row) => sum + Number(row.entry_data.total_cost || 0), 0),
+      production_sheet_entries: productionEntries.length,
+      production_sheet_quantity: productionEntries.reduce((sum, row) => sum + Number(row.entry_data.quantity || 0), 0),
+      production_sheet_supply: productionEntries.reduce((sum, row) => sum + Number(row.entry_data.supply_to_sales || 0), 0),
+      sales_sheet_entries: salesEntries.length,
+      sales_sheet_amount: salesEntries.reduce((sum, row) => sum + Number(row.entry_data.b_sales ?? row.entry_data.total_amount ?? 0), 0),
+      trip_system_entries: tripEntries.length,
+      trip_system_bundles: tripEntries.reduce((sum, row) => sum + Number(row.entry_data.bundles_per_day || 0), 0),
+      trip_system_revenue: tripEntries.reduce((sum, row) => sum + Number(row.entry_data.total_revenue || 0), 0),
       fuel_expenses: expenseTotal(expenses.filter(row => row.category === 'Fuel')),
       water_expenses: expenseTotal(expenses.filter(row => row.category === 'Water supply')),
       repair_expenses: expenseTotal(expenses.filter(row => row.category === 'Vehicle damage and repairs')),

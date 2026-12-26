@@ -22,12 +22,16 @@ function makeFakeDb(seedUsers = [], seedRecords = []) {
     settings: [{ id: 1, unit_price: 10, updated_at: new Date().toISOString() }],
     distribution_trips: [],
     daily_expenses: [],
+    historical_stock_entries: [],
+    historical_production_entries: [],
+    historical_sales_entries: [],
+    historical_trip_entries: [],
     attendance_sessions: [],
     attendance_events: [],
     attendance_logbook: [],
     record_imports: [],
   };
-  const nextId = { users: tables.users.length, records: tables.records.length, distribution_trips: 0, daily_expenses: 0, attendance_sessions: 0, attendance_events: 0, attendance_logbook: 0, record_imports: 0 };
+  const nextId = { users: tables.users.length, records: tables.records.length, distribution_trips: 0, daily_expenses: 0, historical_stock_entries: 0, historical_production_entries: 0, historical_sales_entries: 0, historical_trip_entries: 0, attendance_sessions: 0, attendance_events: 0, attendance_logbook: 0, record_imports: 0 };
 
   function tableRows(table) {
     if (table === 'users') return tables.users;
@@ -35,6 +39,10 @@ function makeFakeDb(seedUsers = [], seedRecords = []) {
     if (table === 'settings') return tables.settings;
     if (table === 'distribution_trips') return tables.distribution_trips;
     if (table === 'daily_expenses') return tables.daily_expenses;
+    if (table === 'historical_stock_entries') return tables.historical_stock_entries;
+    if (table === 'historical_production_entries') return tables.historical_production_entries;
+    if (table === 'historical_sales_entries') return tables.historical_sales_entries;
+    if (table === 'historical_trip_entries') return tables.historical_trip_entries;
     if (table === 'attendance_sessions') return tables.attendance_sessions;
     if (table === 'attendance_events') return tables.attendance_events;
     if (table === 'attendance_logbook') return tables.attendance_logbook;
@@ -137,9 +145,9 @@ function makeFakeDb(seedUsers = [], seedRecords = []) {
         insert(rows) {
           const arr = Array.isArray(rows) ? rows : [rows];
           const target = tableRows(table);
-          const expenseImportDuplicate = table === 'daily_expenses' && arr.some(row =>
+          const sourceImportDuplicate = ['daily_expenses', 'historical_stock_entries', 'historical_production_entries', 'historical_sales_entries', 'historical_trip_entries'].includes(table) && arr.some(row =>
             row.import_source_key && target.some(existing => existing.import_source_key === row.import_source_key));
-          if (expenseImportDuplicate) {
+          if (sourceImportDuplicate) {
             const errorResult = { data: null, error: { code: '23505', message: 'duplicate import source row' } };
             return {
               select() {
@@ -370,6 +378,19 @@ test('GET /api/admin/reports includes complete records from both selected bounda
     employee_name: 'Musa', position: 'Driver', work_date: '2026-12-20',
     clock_in_at: '2026-12-20T08:00:00.000Z', clock_out_at: '2026-12-20T16:00:00.000Z', working_minutes: 480,
   });
+  fake._tables.historical_stock_entries.push(
+    { work_date: '2026-12-09', entry_data: { item: 'Outside range', quantity_in: 100 } },
+    { work_date: '2026-12-10', entry_data: { item: 'Roll Sachet', quantity_in: 25, quantity_used: 2, total_cost: 2160 } },
+  );
+  fake._tables.historical_production_entries.push({
+    work_date: '2026-12-20', entry_data: { quantity: 50, supply_to_sales: 40 },
+  });
+  fake._tables.historical_sales_entries.push({
+    work_date: '2026-12-20', entry_data: { b_sales: 4260, total_amount: 4300 },
+  });
+  fake._tables.historical_trip_entries.push({
+    work_date: '2026-12-20', entry_data: { bundles_per_day: 480, total_revenue: 4800 },
+  });
   const adminToken = await signToken({ id: 1, username: 'Admin', role: 'admin' });
   const app = require('./index');
 
@@ -385,6 +406,15 @@ test('GET /api/admin/reports includes complete records from both selected bounda
       assert.equal(report.totals.distribution_trips, 1);
       assert.equal(report.totals.bundles_returned, 5);
       assert.equal(report.totals.fuel_expenses, 25);
+      assert.equal(report.stock_entries.length, 1);
+      assert.equal(report.totals.stock_quantity_in, 25);
+      assert.equal(report.totals.stock_total_cost, 2160);
+      assert.equal(report.production_entries.length, 1);
+      assert.equal(report.totals.production_sheet_quantity, 50);
+      assert.equal(report.sales_entries.length, 1);
+      assert.equal(report.totals.sales_sheet_amount, 4260);
+      assert.equal(report.trip_system_entries.length, 1);
+      assert.equal(report.totals.trip_system_bundles, 480);
       assert.equal(report.sessions[0].working_hours, 8);
       assert.equal(report.from, '2026-12-10');
       assert.equal(report.to, '2026-12-20');
@@ -912,6 +942,116 @@ test('historical expense import preserves ledger dates, flags incomplete rows, a
       const historyRows = await adminHistory.json();
       assert.equal(historyRows[0].import_type, 'daily_expenses');
       assert.equal(historyRows[0].records_imported, 2);
+    });
+  });
+});
+
+test('historical operational worksheet imports preserve source rows and safely skip retries', async () => {
+  const fake = makeFakeDb([
+    { id: 2, username: 'Manager', role: 'employee' },
+  ], [
+    { date: '2026-12-18', produced: 10, sold: 5, issues: '0', notes: 'Keep December' },
+  ]);
+  const managerToken = await signToken({ id: 2, username: 'Manager', role: 'employee' });
+  const app = require('./index');
+  const workbookKey = 'a'.repeat(64);
+  const imports = [
+    {
+      type: 'stock',
+      sheet: 'Stock',
+      rows: [
+        { row_number: 4, date: '2026-11-02', fields: { item: 'Roll Sachet', quantity_in: 25, unit_cost: 'bad' } },
+        { row_number: 5, date: '2026-11-02', fields: { item: 'Outer', quantity_in: 15, quantity_used: 2, used_date: '2026-11-02', balance: 13, unit_cost: 800, total_cost: 1600 } },
+        { row_number: 6, date: '2026-11-02', fields: { item: 'Diesel for genset', quantity_used: 25, used_date: '1900-11-02' } },
+      ],
+      table: 'historical_stock_entries',
+    },
+    {
+      type: 'production',
+      sheet: 'Production',
+      rows: [
+        { row_number: 4, date: '2026-11-02', fields: { description: 'Total production', quantity: 750, total: 750, supply_to_sales: 480, balance: 270 } },
+        { row_number: 5, date: '2026-11-02', fields: { description: 'Additional row', quantity: 0, total: 750, supply_to_sales: 0, balance: 270 } },
+      ],
+      table: 'historical_production_entries',
+    },
+    {
+      type: 'sales',
+      sheet: 'Sales',
+      rows: [
+        { row_number: 5, date: '2026-11-02', fields: { description: 'Production', supply: 480, total_amount: 4800, food_toll_gate: 40, b_sales: 4760 } },
+        { row_number: 6, date: '2026-11-02', fields: { description: 'No numeric values' } },
+      ],
+      table: 'historical_sales_entries',
+    },
+    {
+      type: 'trip_system',
+      sheet: 'Trip System',
+      rows: [
+        { row_number: 3, date: '2026-11-02', fields: { bundles_per_day: 480, total_revenue: 4800, total_profit: -713.395 } },
+      ],
+      table: 'historical_trip_entries',
+    },
+  ];
+
+  await withFakeClient(fake, async () => {
+    await withServer(app, async port => {
+      const headers = { Authorization: `Bearer ${managerToken}`, 'Content-Type': 'application/json' };
+      for (const entry of imports) {
+        const requestBody = {
+          data_type: entry.type,
+          workbook_key: workbookKey,
+          source_sheet: entry.sheet,
+          rows: entry.rows,
+        };
+        const preview = await fetch(`http://127.0.0.1:${port}/api/imports/preview`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(requestBody),
+        });
+        assert.equal(preview.status, 200);
+        const previewRows = (await preview.json()).rows;
+        if (entry.type === 'stock') {
+          assert.deepEqual(previewRows.map(row => row.status), ['needs_attention', 'ready', 'needs_attention']);
+          assert.match(previewRows[0].validation_issues[0], /Invalid numerical value/);
+          assert.ok(previewRows[2].validation_issues.some(issue => issue.includes('verify the source date')));
+        } else if (entry.type === 'sales') {
+          assert.deepEqual(previewRows.map(row => row.status), ['ready', 'needs_attention']);
+        } else {
+          assert.ok(previewRows.every(row => row.status === 'ready'));
+        }
+
+        const executeBody = {
+          ...requestBody,
+          filename: 'Kaizema_Sales-Nov-1.xlsx',
+          duplicate_action: 'skip',
+        };
+        const execute = () => fetch(`http://127.0.0.1:${port}/api/imports/execute`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(executeBody),
+        });
+        const saved = await execute();
+        assert.equal(saved.status, 200);
+        const summary = await saved.json();
+        assert.equal(summary.records_imported, entry.type === 'production' ? 2 : 1);
+        assert.equal(summary.records_attention, entry.type === 'stock' ? 2 : entry.type === 'sales' ? 1 : 0);
+        assert.ok(fake._tables[entry.table].every(row => row.work_date === '2026-11-02'));
+
+        const retried = await execute();
+        assert.equal(retried.status, 200);
+        assert.equal((await retried.json()).records_imported, 0);
+      }
+
+      assert.equal(fake._tables.historical_production_entries.length, 2);
+      assert.equal(fake._tables.historical_stock_entries[0].entry_data.total_cost, 1600);
+      assert.equal(fake._tables.historical_stock_entries[0].entry_data.used_date, '2026-11-02');
+      assert.equal(fake._tables.historical_trip_entries[0].entry_data.total_profit, -713.395);
+      assert.equal(fake._tables.records[0].date, '2026-12-18');
+      assert.equal(fake._tables.records[0].notes, 'Keep December');
+      assert.deepEqual(fake._tables.record_imports.map(row => row.import_type), [
+        'stock', 'stock', 'production', 'production', 'sales', 'sales', 'trip_system', 'trip_system',
+      ]);
     });
   });
 });

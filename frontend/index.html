@@ -335,6 +335,10 @@
               <legend>Include in report</legend>
               <label class="report-category"><input id="reportComplete" type="checkbox" onchange="toggleCompleteReport()"> Complete operational report</label>
               <label class="report-category"><input type="checkbox" name="reportCategory" value="production" onchange="invalidateReportPreview()"> Production records</label>
+              <label class="report-category"><input type="checkbox" name="reportCategory" value="production_entries" onchange="invalidateReportPreview()"> Historical production worksheet</label>
+              <label class="report-category"><input type="checkbox" name="reportCategory" value="stock_entries" onchange="invalidateReportPreview()"> Historical stock movements</label>
+              <label class="report-category"><input type="checkbox" name="reportCategory" value="sales_entries" onchange="invalidateReportPreview()"> Historical sales worksheet</label>
+              <label class="report-category"><input type="checkbox" name="reportCategory" value="trip_system_entries" onchange="invalidateReportPreview()"> Historical Trip System worksheet</label>
               <label class="report-category"><input type="checkbox" name="reportCategory" value="distribution" onchange="invalidateReportPreview()"> Distribution trips</label>
               <label class="report-category"><input type="checkbox" name="reportCategory" value="bundles" onchange="invalidateReportPreview()"> Bundles sold and returned</label>
               <label class="report-category"><input type="checkbox" name="reportCategory" value="sales" onchange="invalidateReportPreview()"> Sales revenue</label>
@@ -418,13 +422,17 @@
     <div id="viewImports" class="tab-view" style="display:none;">
       <div class="section-title"><span>HISTORICAL DATA IMPORT</span><span class="line"></span></div>
       <div class="panel report-builder">
-        <p class="form-note">Upload a workbook and choose whether it contains daily manufacturing records or dated expenses. Kaizema detects likely worksheets and columns; review every row before saving. Unsupported or incomplete data is flagged, never guessed.</p>
+        <p class="form-note">Upload a workbook and choose the ledger that matches the selected worksheet. Kaizema suggests likely worksheets and columns; review every row before saving. Unsupported or incomplete data is flagged, never guessed.</p>
         <div class="form-grid">
           <div class="full">
             <label for="importDataType">Data to import</label>
             <select id="importDataType" onchange="setImportDataType(this.value)">
               <option value="daily_records">Daily manufacturing records</option>
               <option value="daily_expenses">Dated expenses (including fuel logs)</option>
+              <option value="stock">Stock movements</option>
+              <option value="production">Production worksheet entries</option>
+              <option value="sales">Sales worksheet entries</option>
+              <option value="trip_system">Trip system worksheet entries</option>
             </select>
           </div>
           <div class="full">
@@ -451,6 +459,9 @@
             </div>
             <div class="full" id="importExpenseNote" style="display:none;">
               <p class="form-note">Expense rows are saved in the existing Daily Expenses ledger and appear in reports. Categories are suggested from each description and can be changed row by row. Project costs, supplier logs, debtors, and unsupported sheets are not imported.</p>
+            </div>
+            <div class="full" id="importOperationalNote" style="display:none;">
+              <p class="form-note">Stock, production, sales, and Trip System rows are saved to separate date-stamped source ledgers and appear in date-range reports. Source values are preserved as mapped; they do not replace daily manufacturing records or normal distribution trips. Only rows from the same workbook, sheet, and row are skipped as retries.</p>
             </div>
             <div class="full">
               <button type="button" class="tool-btn" onclick="loadImportColumnMapping()">Load columns</button>

@@ -24,6 +24,51 @@ const EXPENSE_CATEGORIES = new Set([
   'Electricity',
   'Other expenses',
 ]);
+const OPERATIONAL_IMPORTS = {
+  stock: {
+    table: 'historical_stock_entries',
+    fields: ['item', 'quantity_in', 'quantity_used', 'used_date', 'balance', 'unit_cost', 'total_cost'],
+    numericFields: ['quantity_in', 'quantity_used', 'balance', 'unit_cost', 'total_cost'],
+    dateFields: ['used_date'],
+    requiredFields: ['item'],
+    requiredAnyFields: [['quantity_in', 'quantity_used', 'balance', 'unit_cost', 'total_cost']],
+  },
+  production: {
+    table: 'historical_production_entries',
+    fields: ['description', 'quantity', 'total', 'supply_to_sales', 'balance'],
+    numericFields: ['quantity', 'total', 'supply_to_sales', 'balance'],
+    requiredFields: [],
+    requiredAnyFields: [['quantity', 'total', 'supply_to_sales', 'balance']],
+  },
+  sales: {
+    table: 'historical_sales_entries',
+    fields: ['description', 'receipt', 'inventory', 'total', 'supply', 'unit_cost', 'stock_balance', 'total_amount', 'food_toll_gate', 'b_sales'],
+    numericFields: ['receipt', 'inventory', 'total', 'supply', 'unit_cost', 'stock_balance', 'total_amount', 'food_toll_gate', 'b_sales'],
+    requiredFields: [],
+    requiredAnyFields: [['receipt', 'inventory', 'total', 'supply', 'stock_balance', 'total_amount', 'food_toll_gate', 'b_sales']],
+  },
+  trip_system: {
+    table: 'historical_trip_entries',
+    fields: [
+      'trip_1', 'trip_2', 'trip_3', 'trip_4', 'trip_5', 'total_trips', 'bundles_per_day',
+      'unit_cost', 'total_revenue', 'cost_per_trip', 'trip_cost_per_day', 'food_toll',
+      'price_cost_per_bundle', 'operator_cost_per_bundle', 'water_cost_per_bundle',
+      'operator_cost_per_day', 'vehicle_fuel_per_trip', 'vehicle_fuel_cost_per_trip',
+      'vehicle_fuel_total_cost', 'generator_fuel_cost', 'consumable_cost_per_day',
+      'breakage_cost', 'stipend', 'total_cost', 'total_profit',
+    ],
+    numericFields: [
+      'trip_1', 'trip_2', 'trip_3', 'trip_4', 'trip_5', 'total_trips', 'bundles_per_day',
+      'unit_cost', 'total_revenue', 'cost_per_trip', 'trip_cost_per_day', 'food_toll',
+      'price_cost_per_bundle', 'operator_cost_per_bundle', 'water_cost_per_bundle',
+      'operator_cost_per_day', 'vehicle_fuel_per_trip', 'vehicle_fuel_cost_per_trip',
+      'vehicle_fuel_total_cost', 'generator_fuel_cost', 'consumable_cost_per_day',
+      'breakage_cost', 'stipend', 'total_cost', 'total_profit',
+    ],
+    requiredFields: [],
+    requiredAnyFields: [['bundles_per_day', 'total_revenue', 'total_cost', 'total_profit']],
+  },
+};
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -134,6 +179,194 @@ function parseAmount(value) {
   const normalized = typeof value === 'string' ? value.trim().replace(/,/g, '') : value;
   const parsed = Number(normalized);
   return Number.isFinite(parsed) && parsed >= 0 ? Math.round(parsed * 100) / 100 : null;
+}
+
+function parseOperationalNumber(value) {
+  if (value == null || String(value).trim() === '') return { value: null, present: false };
+  const normalized = typeof value === 'string' ? value.trim().replace(/,/g, '') : value;
+  const parsed = Number(normalized);
+  if (!Number.isFinite(parsed)) return { value: null, present: true };
+  return { value: parsed, present: true };
+}
+
+function normalizeOperationalRows(input, workbookKey, sheetName, dataType) {
+  const spec = OPERATIONAL_IMPORTS[dataType];
+  if (!spec || !Array.isArray(input) || input.length > MAX_IMPORT_ROWS) return null;
+  if (!/^[a-f0-9]{64}$/i.test(String(workbookKey || '')) || !String(sheetName || '').trim()) return null;
+  return input.map((row, index) => {
+    const source = row && typeof row === 'object' ? row : {};
+    const workDate = typeof source.date === 'string' ? source.date.trim() : '';
+    const rawFields = source.fields && typeof source.fields === 'object' && !Array.isArray(source.fields)
+      ? source.fields
+      : {};
+    const fields = {};
+    const issues = [];
+    let hasMappedValue = false;
+    spec.fields.forEach(field => {
+      if (!Object.prototype.hasOwnProperty.call(rawFields, field)) return;
+      const value = rawFields[field];
+      if (spec.dateFields && spec.dateFields.includes(field)) {
+        const date = value == null ? '' : String(value).trim();
+        if (date) hasMappedValue = true;
+        if (date && !isValidDate(date)) issues.push(`Missing or invalid ${field.replace(/_/g, ' ')}`);
+        else if (date && date.startsWith('1900-')) issues.push(`${field.replace(/_/g, ' ')} is in 1900; verify the source date`);
+        fields[field] = date && isValidDate(date) ? date : null;
+      } else if (spec.numericFields.includes(field)) {
+        const parsed = parseOperationalNumber(value);
+        if (parsed.present) hasMappedValue = true;
+        if (parsed.present && parsed.value == null) issues.push(`Invalid numerical value for ${field.replace(/_/g, ' ')}`);
+        fields[field] = parsed.value;
+      } else {
+        const text = value == null ? '' : String(value).trim();
+        if (text) hasMappedValue = true;
+        if (text.length > 10000) issues.push(`${field.replace(/_/g, ' ')} exceeds the 10000-character limit`);
+        fields[field] = text || null;
+      }
+    });
+    if (!isValidDate(workDate)) issues.push('Missing or invalid record date');
+    spec.requiredFields.forEach(field => {
+      if (!fields[field]) issues.push(`Missing ${field.replace(/_/g, ' ')}`);
+    });
+    (spec.requiredAnyFields || []).forEach(group => {
+      if (!group.some(field => fields[field] != null && fields[field] !== '')) {
+        issues.push(`Missing required ${group.map(field => field.replace(/_/g, ' ')).join(' / ')}`);
+      }
+    });
+    if (!hasMappedValue) issues.push('No mapped source values were found');
+    const rowNumber = Number.isSafeInteger(Number(source.row_number)) && Number(source.row_number) > 0
+      ? Number(source.row_number)
+      : index + 1;
+    const sourceKey = crypto.createHash('sha256')
+      .update(`${workbookKey}:${String(sheetName).slice(0, 255)}:${rowNumber}`)
+      .digest('hex');
+    return {
+      row_number: rowNumber,
+      date: workDate,
+      fields,
+      import_source_key: sourceKey,
+      validation_issues: issues,
+      status: issues.length ? 'needs_attention' : 'ready',
+    };
+  });
+}
+
+async function classifyOperationalRows(client, rows, workbookKey, sheetName, dataType) {
+  const spec = OPERATIONAL_IMPORTS[dataType];
+  const normalized = normalizeOperationalRows(rows, workbookKey, sheetName, dataType);
+  if (!spec || !normalized) return { error: 'Provide valid workbook source details and between 1 and 2000 rows' };
+  const validRows = normalized.filter(row => row.status === 'ready');
+  const keys = [...new Set(validRows.map(row => row.import_source_key))];
+  const existing = new Set();
+  for (let offset = 0; offset < keys.length; offset += PREVIEW_PAGE_SIZE) {
+    const page = keys.slice(offset, offset + PREVIEW_PAGE_SIZE);
+    const { data, error } = await client.from(spec.table)
+      .select('import_source_key')
+      .in('import_source_key', page);
+    if (error) return { error: error.message };
+    (data || []).forEach(row => existing.add(row.import_source_key));
+  }
+  normalized.forEach(row => {
+    if (row.status === 'ready' && existing.has(row.import_source_key)) {
+      row.status = 'duplicate_existing';
+    }
+  });
+  return { rows: normalized };
+}
+
+async function executeOperationalImport(req, res, body, client, filename) {
+  const spec = OPERATIONAL_IMPORTS[body.data_type];
+  const result = await classifyOperationalRows(client, body.rows, body.workbook_key, body.source_sheet, body.data_type);
+  if (result.error) {
+    const invalidRequest = result.error.startsWith('Provide valid workbook source details');
+    return res.status(invalidRequest ? 400 : 500).json({ error: result.error });
+  }
+  const rows = result.rows;
+  const attentionRows = rows.filter(row => row.status === 'needs_attention');
+  const duplicateRows = rows.filter(row => row.status === 'duplicate_existing');
+  const readyRows = rows.filter(row => row.status === 'ready');
+  const historyInsert = await client.from('record_imports').insert([{
+    original_filename: filename,
+    imported_by: req.user.id,
+    import_type: body.data_type,
+    status: 'processing',
+    details: [],
+  }]).select('id').single();
+  if (historyInsert.error) return res.status(500).json({ error: historyInsert.error.message });
+
+  const historyId = historyInsert.data.id;
+  let imported = 0;
+  let skipped = duplicateRows.length;
+  let attention = attentionRows.length;
+  const details = [];
+  attentionRows.forEach(row => details.push({
+    type: body.data_type,
+    row_number: row.row_number,
+    date: row.date,
+    result: 'needs_attention',
+    reasons: row.validation_issues,
+  }));
+  duplicateRows.forEach(row => details.push({
+    type: body.data_type,
+    row_number: row.row_number,
+    date: row.date,
+    result: 'skipped_duplicate',
+  }));
+  const makeEntry = row => ({
+    work_date: row.date,
+    entry_data: row.fields,
+    import_source_key: row.import_source_key,
+    created_by: req.user.id,
+  });
+  for (let offset = 0; offset < readyRows.length; offset += INSERT_BATCH_SIZE) {
+    const batch = readyRows.slice(offset, offset + INSERT_BATCH_SIZE);
+    const { error } = await client.from(spec.table).insert(batch.map(makeEntry));
+    if (!error) {
+      imported += batch.length;
+      continue;
+    }
+    if (error.code === '23505') {
+      for (const row of batch) {
+        const { error: rowError } = await client.from(spec.table).insert([makeEntry(row)]);
+        if (!rowError) {
+          imported++;
+        } else if (rowError.code === '23505') {
+          skipped++;
+          details.push({ type: body.data_type, row_number: row.row_number, date: row.date, result: 'skipped_duplicate' });
+        } else {
+          attention++;
+          details.push({ type: body.data_type, row_number: row.row_number, date: row.date, result: 'write_failed', reason: rowError.message });
+        }
+      }
+      continue;
+    }
+    batch.forEach(row => details.push({
+      type: body.data_type,
+      row_number: row.row_number,
+      date: row.date,
+      result: 'write_failed',
+      reason: error.message,
+    }));
+    attention += batch.length;
+  }
+
+  const summary = {
+    records_imported: imported,
+    records_skipped: skipped,
+    records_attention: attention,
+    records_replaced: 0,
+  };
+  const status = summary.records_attention || summary.records_skipped ? 'partial' : 'complete';
+  const { error: historyError } = await client.from('record_imports')
+    .update({ ...summary, status, details: details.slice(0, 500) })
+    .eq('id', historyId);
+  if (historyError) {
+    return res.status(500).json({
+      error: `Rows were processed, but import history could not be updated: ${historyError.message}`,
+      import_id: historyId,
+      ...summary,
+    });
+  }
+  res.json({ ok: true, import_id: historyId, status, ...summary, details: details.slice(0, 500) });
 }
 
 function normalizeExpenseRows(input, workbookKey, sheetName) {
@@ -389,11 +622,19 @@ router.post('/imports/inspect', requireAuth, requireImportAccess, receiveWorkboo
 
 router.post('/imports/preview', requireAuth, requireImportAccess, async (req, res) => {
   const body = req.body || {};
-  if (body.data_type && !['daily_records', 'daily_expenses'].includes(body.data_type)) {
+  if (body.data_type && !['daily_records', 'daily_expenses', ...Object.keys(OPERATIONAL_IMPORTS)].includes(body.data_type)) {
     return res.status(400).json({ error: 'Choose a supported import data type' });
   }
   const client = getClient(res);
   if (!client) return;
+  if (OPERATIONAL_IMPORTS[body.data_type]) {
+    const result = await classifyOperationalRows(client, body.rows, body.workbook_key, body.source_sheet, body.data_type);
+    if (result.error) {
+      const invalidRequest = result.error.startsWith('Provide valid workbook source details');
+      return res.status(invalidRequest ? 400 : 500).json({ error: result.error });
+    }
+    return res.json({ rows: result.rows });
+  }
   if (body.data_type === 'daily_expenses') {
     const result = await classifyExpenseRows(client, body.rows, body.workbook_key, body.source_sheet);
     if (result.error) {
@@ -412,7 +653,7 @@ router.post('/imports/preview', requireAuth, requireImportAccess, async (req, re
 
 router.post('/imports/execute', requireAuth, requireImportAccess, async (req, res) => {
   const body = req.body || {};
-  if (body.data_type && !['daily_records', 'daily_expenses'].includes(body.data_type)) {
+  if (body.data_type && !['daily_records', 'daily_expenses', ...Object.keys(OPERATIONAL_IMPORTS)].includes(body.data_type)) {
     return res.status(400).json({ error: 'Choose a supported import data type' });
   }
   const filename = String(body.filename || '').trim().slice(0, 255);
@@ -423,12 +664,18 @@ router.post('/imports/execute', requireAuth, requireImportAccess, async (req, re
   if (!['skip', 'replace'].includes(duplicateAction)) {
     return res.status(400).json({ error: 'Choose whether existing records should be skipped or replaced' });
   }
+  if (OPERATIONAL_IMPORTS[body.data_type] && duplicateAction !== 'skip') {
+    return res.status(400).json({ error: 'Operational workbook rows can only be skipped when already imported' });
+  }
   if (duplicateAction === 'replace' && req.importUser.role !== 'admin') {
     return res.status(403).json({ error: 'Only an admin can replace existing daily records' });
   }
 
   const client = getClient(res);
   if (!client) return;
+  if (OPERATIONAL_IMPORTS[body.data_type]) {
+    return await executeOperationalImport(req, res, body, client, filename);
+  }
   if (body.data_type === 'daily_expenses') {
     return await executeExpenseImport(req, res, body, client, filename);
   }
